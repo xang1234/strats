@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from yfinance.exceptions import YFException
 
 from strats import data
 
@@ -151,3 +152,52 @@ def test_gap_cached_by_a_one_symbol_load_is_refetched_once_another_symbol_expose
     fake_source(monkeypatch, {"A": CLEAN, "B": CLEAN})
     prices = data.load(["A", "B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
     assert pd.Timestamp("2020-02-14") in prices.index
+
+
+def test_splice_chains_base_returns_onto_the_first_real_close(monkeypatch, tmp_path):
+    base = CLEAN * (1 + 0.01 * np.sin(np.arange(len(DAYS))))
+    real = (CLEAN * 3).loc["2020-03-02":]
+    fake_source(monkeypatch, {"BASE": base, "INV": real})
+    monkeypatch.setitem(data.SPLICES, "INV", ("BASE", -1.0))
+
+    inv = data.load(["INV"], "2020-01-01", "2020-03-31", "fake", tmp_path)["INV"]
+
+    before = inv.loc[:"2020-03-02"].pct_change().dropna()
+    expected = -base.loc[:"2020-03-02"].pct_change().dropna()
+    pd.testing.assert_series_equal(before, expected, check_names=False, check_freq=False)
+    after = inv.loc["2020-03-02":]
+    pd.testing.assert_series_equal(after, real, check_names=False, check_freq=False)
+    assert inv.index[0] == DAYS[0]
+
+
+def test_splice_reaches_the_listing_when_the_load_ends_before_it(monkeypatch, tmp_path):
+    real = CLEAN.loc["2020-03-02":]
+    fake_source(monkeypatch, {"BASE": CLEAN, "INV": real})
+    monkeypatch.setitem(data.SPLICES, "INV", ("BASE", -1.0))
+    inv = data.load(["INV"], "2020-01-01", "2020-01-31", "fake", tmp_path)["INV"]
+    assert inv.index[-1] == pd.Timestamp("2020-01-31")
+
+
+def test_index_quotes_on_market_holidays_are_dropped(monkeypatch, tmp_path):
+    holiday = pd.Timestamp("2020-02-17")
+    fake_source(monkeypatch, {"A": CLEAN.drop(holiday), "^IDX": CLEAN})
+    prices = data.load(["A", "^IDX"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    assert holiday not in prices.index
+    alone = data.load(["^IDX"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    assert holiday in alone.index
+
+
+SVIX_DAILY_TRACKING_ERROR = 0.0075  # measured std 0.0051 over 2022-03-30..2026-11-27
+
+
+def test_synthetic_svix_tracks_real_svix(tmp_path):
+    """-1x VIXY against real SVIX on Yahoo, and the splice into real SVIX has no jump."""
+    try:
+        prices = data.load(["SVIX", "VIXY"], "2022-01-01", None, cache_dir=tmp_path)
+    except (OSError, YFException) as unreachable:  # Yahoo rate limits CI runners at times
+        pytest.skip(f"Yahoo unavailable: {unreachable}")
+    returns = prices.pct_change()
+    listed = pd.Timestamp("2022-03-30")
+    synthetic, real = -returns["VIXY"].loc[listed:], returns["SVIX"].loc[listed:]
+    assert (synthetic - real).iloc[1:].std() < SVIX_DAILY_TRACKING_ERROR
+    assert returns.loc[listed, "SVIX"] == pytest.approx(-returns.loc[listed, "VIXY"])
