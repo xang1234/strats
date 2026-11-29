@@ -1,0 +1,1 @@
+{"gate": 1, "spec_sha": "fcdea9d45b802a9364f3976ed174de9ff0a4e99827cca09376f8c751761540fe", "commit": "9f1c97e6f98dd4e444200aa4b8e2b069bd21652f", "frozen_at": "2026-04-15", "metrics": {"cagr": 0.08624900318516238, "sharpe": 0.7923791612140152, "max_dd": -0.2073298387347703, "turnover": 8.941968368003689, "years": 17.9958932238193}, "passed": true}
