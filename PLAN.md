@@ -134,9 +134,10 @@ Graph: 1 and 2 are independent after 0. 3 waits for 2. After 3, PRs 4, 5, 6, 9 a
 
 - [ ] Depends on: PR 3.
 - [ ] Files: `strats/overlays.py`, `strats/strategies/vol_target_spy.py`, `strats/strategies/industry_trend.py`, ledger files.
-- [ ] Change: `vol_target(weights, prices, target, lookback, max_lev)` and `tranche(weights_fn, n)` as weight-to-weight functions. Two paper modules that use them, each with its own spec.
+- [ ] Change: `vol_target(weights, prices, target, lookback, max_lev)` as a weight-to-weight function. Two paper modules, each with its own spec.
+- [ ] Tranching was built as `tranche(weights_fn, n)` and removed. A weights transform cannot tranche under a signal lag: the same `weights()` runs at lag 0 in gate 1 and lag 1 in gate 2, and a portfolio-level fill resets the copies that did not rebalance (measured turnover +19% at lag 1, +36% at lag 2). It also never lowers average turnover. Tranching needs one book per copy in `backtest.run` and in the executor; add both when a paper needs it.
 - [ ] Result: #2 and #10 run through gates 1 and 2. #4 tranching is tested as an overlay on GTAA in a separate `own-` spec, since that pairing is new.
-- [ ] Unit: `vol_target` on a series with constant realised vol returns constant leverage of `target / vol`, capped at `max_lev`. `tranche(fn, 1)` equals `fn`. `tranche(fn, n)` turnover is lower than `fn`'s on a random walk.
+- [ ] Unit: `vol_target` on a series with constant realised vol returns constant leverage of `target / vol`, capped at `max_lev`.
 - [ ] Live: gates 1 and 2 for both specs.
 - [ ] Perf: n/a.
 
