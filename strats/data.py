@@ -40,47 +40,68 @@ def load(
     source: str = "yfinance",
     cache_dir: Path | str | None = None,
 ) -> pd.DataFrame:
-    """Adjusted closes, trading days x symbols, from `start` to `end` inclusive."""
-    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    """Adjusted closes, trading days x symbols, from `start` to `end` inclusive.
+
+    Today's bar may be a live quote, so loads end at yesterday's close at the latest.
+    """
+    start = pd.Timestamp(start)
+    end = min(pd.Timestamp(end), _today() - pd.Timedelta(days=1))
     root = Path(cache_dir or os.environ.get("STRATS_DATA_DIR", "data")) / source
-    prices = pd.DataFrame({s: _cached(s, start, end, source, root) for s in symbols})
+    columns, fresh = {}, {}
+    for symbol in symbols:
+        close, fetched = _cached(symbol, start, end, source, root)
+        columns[symbol] = close.loc[start:end]
+        if fetched is not None:
+            fresh[symbol] = fetched
+    prices = pd.DataFrame(columns)
+    if prices.empty:
+        raise DataIntegrityError(f"no prices for {list(columns)} {start:%F}..{end:%F}")
     # ponytail: a missing day shows up only against the other symbols' days, so a
     # one-symbol load cannot see gaps. Add an exchange calendar when a spec needs that.
     _check(prices)
+    # Cache only after the cross-symbol check, so a rejected fetch is refetched next time.
+    for symbol, frame in fresh.items():
+        _write(frame, root / f"{symbol}.parquet")
     return prices
 
 
+def _today() -> pd.Timestamp:
+    return pd.Timestamp.now("America/New_York").normalize().tz_localize(None)
+
+
 def _cached(symbol: str, start: pd.Timestamp, end: pd.Timestamp, source: str, root: Path):
-    # ponytail: today's bar may be a live quote, so it is never fetched or cached.
-    # Today's close appears from tomorrow on.
-    today = pd.Timestamp.now("America/New_York").normalize().tz_localize(None)
-    end = min(end, today)
+    """Closes covering start..end, plus the frame to cache when they were fetched."""
     path = root / f"{symbol}.parquet"
     lo, hi = start, end
     if path.exists():
         cached = pd.read_parquet(path)
         lo0, hi0 = pd.Timestamp(cached.attrs["start"]), pd.Timestamp(cached.attrs["end"])
         if lo0 <= start and end <= hi0:
-            return cached["close"].loc[start:end]
+            return cached["close"], None
         lo, hi = min(lo, lo0), max(hi, hi0)
 
     close = SOURCES[source](symbol, lo.date(), hi.date())
     close.index = pd.DatetimeIndex(close.index).as_unit("us")  # pandas 3 default; Parquet has no "s"
-    close = close[close.index < today]
+    close = close.loc[:hi]
     if close.empty:
         raise DataIntegrityError(f"{source} returned no prices for {symbol} {lo:%F}..{hi:%F}")
     _check(close.to_frame(symbol))
 
     frame = close.rename("close").to_frame()
     frame.attrs = {"start": lo.isoformat(), "end": hi.isoformat()}
-    root.mkdir(parents=True, exist_ok=True)
+    return close, frame
+
+
+def _write(frame: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     frame.to_parquet(tmp)
     os.replace(tmp, path)
-    return frame["close"].loc[start:end]
 
 
 def _check(prices: pd.DataFrame) -> None:
+    if not (prices.index.is_unique and prices.index.is_monotonic_increasing):
+        raise DataIntegrityError(f"dates are duplicated or out of order for {list(prices)}")
     for symbol, col in prices.items():
         live = col.loc[col.first_valid_index() :]
         if live.isna().any():

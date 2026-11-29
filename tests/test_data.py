@@ -58,3 +58,60 @@ def test_integrity_checks_reject_bad_prices(monkeypatch, tmp_path, plant, messag
     fake_source(monkeypatch, {"A": CLEAN, "B": plant(CLEAN)})
     with pytest.raises(data.DataIntegrityError, match=f"B: .*{message}"):
         data.load(["A", "B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+
+
+def test_load_never_caches_today_or_claims_it(monkeypatch, tmp_path):
+    """A load on a trading day stops at yesterday, and a later load still gets that day."""
+    calls = fake_source(monkeypatch, {"A": CLEAN, "B": CLEAN * 2})
+    monkeypatch.setattr(data, "_today", lambda: pd.Timestamp("2020-02-14"))
+    on_the_day = data.load(["A"], "2020-01-01", "2020-02-14", "fake", tmp_path)
+    assert on_the_day.index[-1] == pd.Timestamp("2020-02-13")
+
+    monkeypatch.setattr(data, "_today", lambda: pd.Timestamp("2020-02-17"))
+    later = data.load(["A", "B"], "2020-01-01", "2020-02-14", "fake", tmp_path)
+    assert later.index[-1] == pd.Timestamp("2020-02-14")
+    assert len(calls) == 3  # A refetched because its cache ended before the 14th
+
+
+def test_rejected_load_is_refetched_after_the_vendor_fixes_it(monkeypatch, tmp_path):
+    bad = {"A": CLEAN, "B": CLEAN.drop(pd.Timestamp("2020-02-14"))}
+    fake_source(monkeypatch, bad)
+    with pytest.raises(data.DataIntegrityError, match="B: no price on 2020-02-14"):
+        data.load(["A", "B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+
+    fake_source(monkeypatch, {"A": CLEAN, "B": CLEAN * 2})
+    prices = data.load(["A", "B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    pd.testing.assert_series_equal(prices["B"], CLEAN * 2, check_names=False, check_freq=False)
+
+
+def test_load_extending_earlier_keeps_the_cached_tail(monkeypatch, tmp_path):
+    calls = fake_source(monkeypatch, {"A": CLEAN})
+    data.load(["A"], "2020-02-01", "2020-03-31", "fake", tmp_path)
+    data.load(["A"], "2020-01-01", "2020-01-31", "fake", tmp_path)
+    whole = data.load(["A"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+
+    assert len(calls) == 2
+    pd.testing.assert_series_equal(whole["A"], CLEAN, check_names=False, check_freq=False)
+
+
+def test_cached_range_with_no_trading_days_raises_like_a_fresh_one(monkeypatch, tmp_path):
+    fake_source(monkeypatch, {"A": CLEAN})
+    data.load(["A"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    with pytest.raises(data.DataIntegrityError, match="no prices"):
+        data.load(["A"], "2020-01-04", "2020-01-05", "fake", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "plant, message",
+    [
+        (lambda s: s.where(s.index != "2020-02-14", -5.0), "price <= 0 on 2020-02-14"),
+        (lambda s: s.where(s.index != "2020-02-14", s * 0.5), "move over 40% on 2020-02-14"),
+        (lambda s: pd.concat([s, s.iloc[[10]]]).sort_index(), "duplicated or out of order"),
+    ],
+    ids=["negative", "crash", "duplicate"],
+)
+def test_more_bad_prices_are_rejected_and_not_cached(monkeypatch, tmp_path, plant, message):
+    fake_source(monkeypatch, {"B": plant(CLEAN)})
+    with pytest.raises(data.DataIntegrityError, match=message):
+        data.load(["B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    assert not (tmp_path / "fake" / "B.parquet").exists()
