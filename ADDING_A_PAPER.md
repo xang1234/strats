@@ -4,13 +4,13 @@ A strategy is one file in `strats/strategies/`. The registry imports every modul
 
 1. Copy the template below to `strats/strategies/<name>.py`.
 2. Fill in `SPEC`. `claims` are the paper's numbers for `in_sample`. `tolerance` says how close gate 1 must come to each one. `oos_pass` holds the gate 2 thresholds. Write all three before you look at any data after the freeze date.
-3. Write `weights(prices)`. Return one row per rebalance, computed only from closes up to that row's date. Row t is filled at close t + `signal_lag`. Weights may sum to less than 1, and the rest is cash at 0%.
-4. Commit the file. The gate runner refuses a strategy file with uncommitted changes.
-5. Run `uv run strats gate <id> --gate 1`. A miss means a code or data bug, so fix it, commit, and rerun.
-6. Run `uv run strats gate <id> --gate 2`. A miss means the strategy does not trade.
-7. Commit `ledger/<id>.jsonl`. `uv run strats status` prints each strategy's highest valid gate.
+3. Write `weights(prices)`. Return one row per rebalance, computed only from closes up to that row's date. Row t is filled at close t + `signal_lag` bars. Between rows each position drifts with its own returns, so emit a row every day for a daily rebalance. Weights may sum to less than 1, and the rest is cash at 0%. A nonzero weight on a symbol with no price that day (before listing, a gap, after delisting) makes the gate refuse.
+4. Commit the file. The gate runner refuses while the strategy file is untracked, while any tracked file outside `ledger/` has uncommitted changes, and in a shallow clone.
+5. Run `uv run strats gate <id> --gate 1`. A miss means a code or data bug, so fix it, commit, and rerun. The latest gate 1 line decides.
+6. Run `uv run strats gate <id> --gate 2` once `years_min` years of data exist after the freeze date. An earlier run refuses and writes nothing. Gate 2 runs once per `spec_sha`: the first line decides, and a second run refuses. A miss means the strategy does not trade. New rules are a new hypothesis with a new freeze date.
+7. Commit `ledger/<id>.jsonl`. `uv run strats status` prints each strategy's highest valid gate, and 0 for a strategy whose file has uncommitted changes.
 
-Exit codes are 0 for a pass, 1 when the gate ran and failed, and 2 when it refused to run.
+Exit codes are 0 for a pass, 1 when the gate ran and failed, and 2 when it refused and wrote nothing.
 
 ## Metrics
 
@@ -19,21 +19,26 @@ Exit codes are 0 for a pass, 1 when the gate ran and failed, and 2 when it refus
 | Metric | Meaning |
 |---|---|
 | `cagr` | compound annual growth over calendar years |
-| `sharpe` | daily mean over daily std, times √252, with risk-free rate 0 |
+| `sharpe` | daily mean over daily std, times √252, with risk-free rate 0; 0.0 without variance |
 | `max_dd` | worst fall from a peak, negative (`-0.117` is an 11.7% drawdown) |
-| `turnover` | sum of absolute weight changes per year, buys and sells both counted |
+| `turnover` | traded fraction of equity per year, `sum |target - drifted weight|`, buys and sells both counted |
 | `years` | calendar length of the scored window |
 
-An `oos_pass` key is `<metric>_min` (at least) or `<metric>_max` (at most). Use `max_dd_min: -0.25` for "drawdown no worse than 25%". `years_min` is required, so gate 2 cannot pass on a few weeks of data.
+An `oos_pass` key is `<metric>_min` (at least) or `<metric>_max` (at most). Use `max_dd_min: -0.25` for "drawdown no worse than 25%". `years_min` is required, and gate 2 refuses to run on a shorter window, so it cannot spend its one run on a few weeks of data. Every number in a spec must be finite, and the runner refuses to record a non-finite metric.
 
 ## The freeze date
 
-Gate 2 scores only data strictly after the freeze date.
+Gate 2 scores only data strictly after the freeze date:
 
-- **A paper.** Set `published`. The freeze date is the publication date, and gate 2 is the post-publication test.
-- **Our own research.** Set `published=None`. The freeze date is then the committer date of the earliest commit whose copy of the file has the same bytes as the current file. Nobody types it, and nobody can edit it.
+```
+freeze = max(published if set, else the earliest commit date of the file's bytes, in_sample end)
+```
 
-Every gate result records `spec_sha`, the sha256 of the strategy file. A result counts only while that hash matches the file. Any edit, a comment included, voids every gate recorded against the old hash. For own research it also moves the freeze date to the commit that made the edit, so out-of-sample data seen before the edit no longer counts. Commit the rules first, then look.
+- **A paper.** Set `published`, a `date` no later than today. Gate 2 is the post-publication test.
+- **Our own research.** Set `published=None`. The date is the committer date of the earliest commit whose copy of the file has the same bytes as the current file, merges included. Nobody types it, and nobody can edit it.
+- **Either way**, the freeze is never before the in-sample end, so gate 2 never scores data the claims were fitted on.
+
+Every gate result records `spec_sha`, the sha256 of the strategy file, and `frozen_at`. A result counts only while both match the current file and freeze date. Any edit, a comment included, voids every gate recorded against the old hash. For own research it also moves the freeze date to the commit that made the edit, so out-of-sample data seen before the edit no longer counts. Rewriting the history that froze the file voids its gates too. Commit the rules first, then look.
 
 The hash covers only the strategy file. A change to code the file imports, such as an overlay, does not void its gates, so keep a strategy's rules in its own file. A combination of two tested ideas, such as vol targeting on GTAA, is a new hypothesis. It gets its own file with an `own-` id.
 
