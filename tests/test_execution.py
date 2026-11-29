@@ -2,8 +2,9 @@ import dataclasses
 import sys
 import tomllib
 import types
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
@@ -169,34 +170,48 @@ REF = "strats-paper-2026-11-30"
 INSTRUMENTS = plan.instruments(
     {"SPY": {"primary_exchange": "ARCA"}, "IEF": {"primary_exchange": "NASDAQ"}}
 )
+CLOSE_FRAME = pd.DataFrame([PRICES], index=[FRIDAY])
 TARGET = plan.Target(pd.Series({"SPY": 0.6, "IEF": 0.4}), True, frozenset({"SPY", "IEF"}), FRIDAY)
 FIRST_BATCH = [("IEF", 392, REF), ("SPY", 117, REF)]  # 98% of 40% and 60% of 100,000 cash
 
 
-class FakeIB:
-    """ibkr.IBKR's methods, with TWS keeping every placed order open across runs."""
+def ib_trade(symbol, quantity, ref, status="PreSubmitted", filled=0):
+    """An ib_async Trade as reqAllOpenOrders returns it."""
+    return types.SimpleNamespace(
+        contract=types.SimpleNamespace(symbol=symbol),
+        order=types.SimpleNamespace(
+            orderRef=ref, action="BUY" if quantity > 0 else "SELL", totalQuantity=abs(quantity)
+        ),
+        orderStatus=types.SimpleNamespace(status=status, filled=filled),
+    )
 
-    def __init__(self, account="DU1234567", close=time(16), rejects=(), crash_after=None):
-        self.account_id, self.close, self.rejects = account, close, set(rejects)
+
+class FakeIB:
+    """ibkr.IBKR's methods. TWS keeps every placed order open across runs, and the clock moves
+    on minutes_per_order as each order is placed."""
+
+    def __init__(self, crash_after=None):
+        self.account_id, self.close, self.rejects = "DU1234567", time(16), set()
         self.crash_after = crash_after
+        self.cash_value, self.previous = 100_000.0, FRIDAY.date()
+        self.now, self.minutes_per_order = MONDAY_3PM, 0
         self.held: dict[str, float] = {}
-        self.open: list[tuple[str, int, str]] = []  # (symbol, signed shares, orderRef)
+        self.open: list[tuple[str, int, str]] = []  # (symbol, signed shares, orderRef), as placed
 
     def account(self):
         return self.account_id
 
     def cash(self):
-        return 100_000.0
+        return self.cash_value
 
     def positions(self):
         return dict(self.held)
 
     def pending(self, ref):
-        out = {}
-        for symbol, quantity, order_ref in self.open:
-            if order_ref == ref:
-                out[symbol] = out.get(symbol, 0) + quantity
-        return out
+        return ibkr.pending_quantities([ib_trade(*o) for o in self.open], ref)
+
+    def previous_session(self, instrument, today):
+        return self.previous
 
     def session_close(self, instrument, today):
         return None if self.close is None else datetime.combine(today, self.close, NY)
@@ -204,18 +219,18 @@ class FakeIB:
     def what_if(self, instrument, order):
         return "insufficient margin" if order.symbol in self.rejects else None
 
-    def place(self, batch, ref):
-        for instrument, order in batch:
-            if len(self.open) == self.crash_after:
-                raise ConnectionError("killed between submits")
-            self.open.append((instrument.symbol, order.quantity, ref))
+    def place(self, instrument, order, ref):
+        if len(self.open) == self.crash_after:
+            raise ConnectionError("killed between submits")
+        self.open.append((instrument.symbol, order.quantity, ref))
+        self.now += timedelta(minutes=self.minutes_per_order)
 
     def disconnect(self):
         pass
 
 
-def trade(fake, now=MONDAY_3PM, dry_run=False, target=TARGET, instruments=INSTRUMENTS):
-    return ibkr.run(fake, "paper", target, instruments, PRICES, now, dry_run)
+def trade(fake, dry_run=False, target=TARGET, instruments=INSTRUMENTS, closes=CLOSE_FRAME):
+    return ibkr.run(fake, "paper", target, instruments, closes, lambda: fake.now, dry_run)
 
 
 def test_a_dry_run_plans_the_batch_and_places_nothing():
@@ -243,6 +258,13 @@ def test_a_rerun_after_a_crash_between_submits_places_only_the_rest(fills_today)
     assert fake.open == FIRST_BATCH
 
 
+def test_sells_are_placed_before_buys():
+    fake = FakeIB()
+    fake.cash_value, fake.held = 0.0, {"SPY": 200}  # 100,000 all in SPY
+    trade(fake, target=dataclasses.replace(TARGET, weights=pd.Series({"IEF": 1.0})))
+    assert fake.open == [("SPY", -200, REF), ("IEF", 980, REF)]
+
+
 def test_off_a_fill_day_a_deployed_account_is_left_alone():
     fake = FakeIB()
     fake.held = {"SPY": 50}  # far from target, but no sleeve rebalances today
@@ -260,67 +282,97 @@ def test_off_a_fill_day_a_deployed_account_is_left_alone():
     ],
 )
 def test_a_run_from_the_cutoff_on_refuses(hour, minute, close, refused):
-    fake = FakeIB(close=close)
-    now = MONDAY_3PM.replace(hour=hour, minute=minute)
+    fake = FakeIB()
+    fake.close, fake.now = close, MONDAY_3PM.replace(hour=hour, minute=minute)
     if refused:
         with pytest.raises(plan.Refused):
-            trade(fake, now=now)
+            trade(fake)
         assert fake.open == []
     else:
-        trade(fake, now=now)
+        trade(fake)
         assert fake.open == FIRST_BATCH
+
+
+def test_the_clock_is_read_again_before_each_order():
+    fake = FakeIB()
+    fake.now, fake.minutes_per_order = MONDAY_3PM.replace(minute=44), 1  # the first order: 15:45
+    with pytest.raises(plan.Refused):
+        trade(fake)
+    assert fake.open == FIRST_BATCH[:1]
 
 
 def test_the_earliest_cutoff_among_the_batch_instruments_applies():
     early_ief = {**INSTRUMENTS, "IEF": plan.Instrument("IEF", "NASDAQ", moc_cutoff=time(15, 30))}
-    at_1535 = MONDAY_3PM.replace(minute=35)
-    with pytest.raises(plan.Refused):
-        trade(FakeIB(), now=at_1535, instruments=early_ief)
-    spy_only = dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.6}))
     fake = FakeIB()
-    trade(fake, now=at_1535, instruments=early_ief, target=spy_only)  # IEF is not in this batch
-    assert fake.open == [("SPY", 120, REF)]
+    fake.now = MONDAY_3PM.replace(minute=35)
+    with pytest.raises(plan.Refused):
+        trade(fake, instruments=early_ief)
+    spy_only = dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.6}))
+    trade(fake, instruments=early_ief, target=spy_only)  # IEF is not in this batch
+    assert fake.open == [("SPY", 120, REF)]  # 60% of 100,000: the buffer binds only near 100%
 
 
 @pytest.mark.parametrize(
-    "fake",
+    "unsafe",
     [
-        FakeIB(account="U1234567"),  # a live account
-        FakeIB(close=None),  # not a trading day
-        FakeIB(rejects={"SPY"}),  # whatIf fails one order, so none is placed
+        lambda f: setattr(f, "account_id", "U1234567"),
+        lambda f: setattr(f, "close", None),
+        lambda f: f.rejects.add("SPY"),  # one whatIf fails, so none of the batch is placed
+        lambda f: (setattr(f, "cash_value", -50_000.0), f.held.update(SPY=100)),  # NAV 0
+        lambda f: f.held.update(TSLA=5),
+        lambda f: f.open.append(("SPY", 5, "")),  # TWS can drop orderRef after a restart
+        lambda f: f.open.append(("IEF", -7, "strats-paper-2026-11-27")),
     ],
-    ids=["live-account", "holiday", "what-if-fails"],
+    ids=[
+        "live-account",
+        "holiday",
+        "what-if-fails",
+        "nav-not-positive",
+        "holding-outside-instruments",
+        "order-without-ref",
+        "order-from-another-day",
+    ],
 )
-def test_unsafe_runs_refuse_and_place_nothing(fake):
-    with pytest.raises(plan.Refused):
-        trade(fake)
-    assert fake.open == []
-
-
-def test_a_holding_outside_instruments_refuses():
+def test_unsafe_runs_refuse_and_place_nothing(unsafe):
     fake = FakeIB()
-    fake.held = {"TSLA": 5}
+    unsafe(fake)
+    before = list(fake.open)
     with pytest.raises(plan.Refused):
         trade(fake)
+    assert fake.open == before
+
+
+WEDNESDAY = CLOSES[-2]
+
+
+@pytest.mark.parametrize(
+    "target, closes",
+    [
+        (dataclasses.replace(TARGET, as_of=WEDNESDAY), CLOSE_FRAME),
+        (TARGET, CLOSE_FRAME.set_axis([WEDNESDAY])),
+    ],
+    ids=["sleeve-data", "instrument-closes"],
+)
+def test_data_that_ends_before_the_previous_session_refuses(target, closes):
+    # Friday was the last session. Data that a Yahoo lag left at Wednesday would fire Wednesday's
+    # fill day a second time on Monday.
+    fake = FakeIB()
+    with pytest.raises(plan.Refused):
+        trade(fake, target=target, closes=closes)
     assert fake.open == []
 
 
 def test_pending_counts_unfilled_shares_of_live_orders_tagged_today():
-    def ib_trade(symbol, action, quantity, filled=0, status="PreSubmitted", ref=REF):
-        return types.SimpleNamespace(
-            contract=types.SimpleNamespace(symbol=symbol),
-            order=types.SimpleNamespace(orderRef=ref, action=action, totalQuantity=quantity),
-            orderStatus=types.SimpleNamespace(status=status, filled=filled),
-        )
-
     trades = [
-        ib_trade("SPY", "BUY", 120),
-        ib_trade("IEF", "SELL", 50, filled=10),
-        ib_trade("IEF", "SELL", 7, status="Cancelled"),
-        ib_trade("SPY", "BUY", 9, ref="strats-paper-2026-11-27"),
-        ib_trade("SPY", "BUY", 5, ref="strats-live-2026-11-30"),
+        ib_trade("SPY", 120, REF),
+        ib_trade("IEF", -50, REF, filled=10),
+        ib_trade("IEF", -7, REF, status="Cancelled"),
+        ib_trade("SPY", 5, "", status="Filled"),  # done orders are history, whatever their ref
     ]
     assert ibkr.pending_quantities(trades, REF) == {"SPY": 120, "IEF": -40}
+    for ref in ("", "strats-paper-2026-11-27", "strats-live-2026-11-30"):
+        with pytest.raises(plan.Refused):
+            ibkr.pending_quantities([*trades, ib_trade("SPY", 9, ref)], REF)
 
 
 def test_orders_reach_ibkr_as_tagged_market_on_close_day_orders():
@@ -346,14 +398,15 @@ def test_trade_command_sends_gated_sleeves_to_the_broker(tmp_path, monkeypatch, 
     good.weights = lambda prices: pd.DataFrame({"SPY": [1.0]}, index=prices.index[-1:])
     monkeypatch.setattr(cli, "discover", lambda: {"good": good, "lag0": strategy(signal_lag=0)})
     monkeypatch.setattr(gates, "highest_valid_gate", lambda strategy: 2)
+    yesterday = pd.Timestamp.now(NY).tz_localize(None).normalize() - pd.Timedelta(days=1)
 
     def load(symbols, start, end):
-        yesterday = pd.Timestamp.now(NY).tz_localize(None).normalize() - pd.Timedelta(days=1)
         days = pd.date_range(end=yesterday, periods=5)
         return pd.DataFrame({s: PRICES[s] for s in symbols}, index=days)
 
     monkeypatch.setattr(data, "load", load)
     fake = FakeIB()
+    fake.previous = yesterday.date()
     fake.session_close = lambda instrument, today: datetime.combine(today, time.max, NY)
     monkeypatch.setattr(ibkr, "IBKR", lambda: fake)
     ref = ibkr.order_ref("paper", datetime.now(NY).date())
@@ -371,3 +424,93 @@ def test_no_eligible_sleeve_never_trades_so_holdings_are_not_sold():
     target = plan.target([])
     assert plan.should_trade(target, {"SPY": 10}) is False
     assert plan.should_trade(target, {}) is False
+
+
+def contract_details(zone):
+    """ib_async ContractDetails with today's 09:30-16:00 session, parsed in zone like the real
+    liquidSessions(), which raises on an empty zone."""
+
+    def liquid_sessions():
+        tz = ZoneInfo(zone)
+        day = MONDAY_3PM.date()
+        start, end = datetime.combine(day, time(9, 30), tz), datetime.combine(day, time(16), tz)
+        return [types.SimpleNamespace(start=start, end=end)]
+
+    return types.SimpleNamespace(timeZoneId=zone, liquidSessions=liquid_sessions)
+
+
+class FakeTWS:
+    """The ib_async.IB calls IBKR makes, answered from fields a test sets."""
+
+    def __init__(self):
+        self.sync_errors: list[str] = []  # startup requests that timed out
+        self.cache: list = []  # IB.positions(): the startup sync's copy
+        self.live: list = []  # IB.reqPositions(): what TWS holds now
+        self.state = types.SimpleNamespace(
+            status="PreSubmitted",
+            warningText="",
+            initMarginAfter="5000.0",
+            equityWithLoanAfter="100000.0",
+        )
+        self.details = [contract_details("US/Eastern")]
+        self.sessions = ["20261125", "20261127", "20261130"]  # refDates; Thanksgiving closed
+        self.status = "Submitted"  # where a placed order settles after PendingSubmit
+        self.trade = None
+
+    def connect(self, host, port, clientId, timeout=4, raiseSyncErrors=False):
+        if raiseSyncErrors and self.sync_errors:
+            raise ConnectionError(self.sync_errors)
+
+    def managedAccounts(self):
+        return ["DU1"]
+
+    def disconnect(self):
+        pass
+
+    def positions(self, account=""):
+        return self.cache
+
+    def reqPositions(self):
+        return self.live
+
+    def whatIfOrder(self, contract, order):
+        return self.state
+
+    def reqContractDetails(self, contract):
+        return self.details
+
+    def reqHistoricalSchedule(self, contract, numDays, endDateTime="", useRTH=True):
+        sessions = [types.SimpleNamespace(refDate=d) for d in self.sessions]
+        return types.SimpleNamespace(sessions=sessions)
+
+    def placeOrder(self, contract, order):
+        self.trade = types.SimpleNamespace(
+            orderStatus=types.SimpleNamespace(status="PendingSubmit")
+        )
+        return self.trade
+
+    def waitOnUpdate(self, timeout=0):
+        self.trade.orderStatus.status = self.status
+        return True
+
+
+@pytest.fixture
+def tws(monkeypatch):
+    """A FakeTWS behind a stand-in ib_async module, so IBKR() connects to it."""
+    tws = FakeTWS()
+    module = types.ModuleType("ib_async")
+    module.IB = lambda: tws
+    module.Order = module.Contract = types.SimpleNamespace
+    module.RequestError = type("RequestError", (Exception,), {})
+    monkeypatch.setitem(sys.modules, "ib_async", module)
+    return tws
+
+
+def test_sessions_come_from_the_contract_calendar(tws):
+    broker = ibkr.IBKR()
+    today = MONDAY_3PM.date()
+    assert broker.session_close(INSTRUMENTS["SPY"], today) == MONDAY_3PM.replace(hour=16)
+    assert broker.previous_session(INSTRUMENTS["SPY"], today) == date(2026, 11, 27)
+    tws.sessions = ["20261130"]
+    with pytest.raises(plan.Refused):
+        broker.previous_session(INSTRUMENTS["SPY"], today)

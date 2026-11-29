@@ -2,7 +2,8 @@
 
 Gate exit codes: 0 pass, 1 the gate ran and failed, 2 refused and wrote nothing (unknown id,
 uncommitted changes, too little data, or gate 2 already ran for this freeze date).
-Trade exit codes: 0 traded or nothing to do, 1 error, 2 refused with no order placed.
+Trade exit codes: 0 traded or nothing to do, 1 error, 2 refused with no order placed, except a
+batch that reaches the cutoff mid-way, whose message names the orders it placed.
 """
 
 import argparse
@@ -10,6 +11,7 @@ import json
 import sys
 import tomllib
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from strats import gates
@@ -65,11 +67,12 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
             prices = data.load(universe, None, None)  # the same call gate 2 makes
             books.append((sleeve.share, universe, strategy.weights(prices), prices.index))
         target = plan.target(books)
-        now = datetime.now(ibkr.NEW_YORK)
-        closes = data.load(tuple(instruments), now.date() - timedelta(days=30), None)
+        month_ago = datetime.now(ibkr.NEW_YORK).date() - timedelta(days=30)
+        closes = data.load(tuple(instruments), month_ago, None)
         broker = ibkr.IBKR()
         try:
-            ibkr.run(broker, portfolio, target, instruments, closes.iloc[-1], now, dry_run)
+            now = partial(datetime.now, ibkr.NEW_YORK)  # read again before each order
+            ibkr.run(broker, portfolio, target, instruments, closes, now, dry_run)
         finally:
             broker.disconnect()
     except (plan.Refused, data.DataIntegrityError) as refused:
