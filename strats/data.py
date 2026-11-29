@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
+from yfinance.exceptions import YFPricesMissingError
 
 MAX_DAILY_MOVE = 0.40
 # Symbols whose real moves can break MAX_DAILY_MOVE. Worst days on Yahoo through 2026-11: ^VIX
@@ -32,9 +33,12 @@ def _yfinance(symbol: str, start: date, end: date) -> pd.Series:
     Yahoo publishes no rate limit. It answers bursts with HTTP 429, so fetch one
     symbol per call and let the cache absorb repeat loads.
     """
-    hist = yf.Ticker(symbol).history(
-        start=start, end=end + timedelta(days=1), auto_adjust=True, raise_errors=True
-    )
+    try:
+        hist = yf.Ticker(symbol).history(
+            start=start, end=end + timedelta(days=1), auto_adjust=True, raise_errors=True
+        )
+    except YFPricesMissingError:  # no bars in the range, e.g. before the symbol listed
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
     close = hist["Close"]
     close.index = close.index.tz_localize(None).normalize()
     return close
@@ -75,6 +79,9 @@ def load(
     prices = prices[trades | ~trades.cummax()]
     if prices.empty:
         raise DataIntegrityError(f"no prices for {list(columns)} {start:%F}..{end:%F}")
+    if unlisted := [s for s in prices if prices[s].isna().all()]:
+        # Not a gap: the cache is fine, the range is before these symbols have any history.
+        raise DataIntegrityError(f"{unlisted} have no prices in {start:%F}..{end:%F}")
     # ponytail: a missing day shows up only against the other symbols' days, so a
     # one-symbol load cannot see gaps. Add an exchange calendar when a spec needs that.
     try:
