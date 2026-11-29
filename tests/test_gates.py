@@ -36,6 +36,7 @@ SPEC = Spec(
     tolerance={tolerance!r},
     oos_pass={oos_pass!r},
     cost_bps={cost_bps!r},
+    claims_window={claims_window},
 )
 
 
@@ -53,6 +54,7 @@ def strategy_source(
     oos_pass=None,
     cost_bps=0.0,
     weights=ALL_IN,
+    claims_window="None",
 ):
     return STRATEGY.format(
         id=id,
@@ -62,6 +64,7 @@ def strategy_source(
         oos_pass={"years_min": 0.001, **(oos_pass or {"cagr_min": 0.05})},
         cost_bps=cost_bps,
         weights=weights,
+        claims_window=claims_window,
     )
 
 
@@ -657,7 +660,10 @@ def test_an_untracked_strategy_refuses_when_git_hides_untracked_files(repo):
 
 
 def test_a_premature_gate_2_refuses_before_the_strategy_sees_out_of_sample_data(repo):
-    raising = "    if prices.index[-1] > pd.Timestamp('2016-06-01'):\n        raise RuntimeError('peeked')\n" + ALL_IN
+    raising = (
+        "    if prices.index[-1] > pd.Timestamp('2016-06-01'):\n        raise RuntimeError('peeked')\n"
+        + ALL_IN
+    )
     path = write(repo, oos_pass={"cagr_min": 0.05, "years_min": 1}, weights=raising)
     commit(repo, "2016-06-01")
 
@@ -712,3 +718,36 @@ def test_rejected_price_data_refuses_instead_of_crashing(repo):
     with pytest.raises(gates.GateRefused, match="rejected"):
         gates.run_gate(load_strategy(path), 1, bad_load)
     assert ledger_lines(repo) == []
+
+
+def test_gate_1_checks_claims_on_the_claims_window_and_the_freeze_ignores_it(repo):
+    # Claims measured on 2012-2014 at +30%/yr; the rules were designed through 2015-12-31.
+    window = "(date(2012, 1, 3), date(2014, 12, 31))"
+    path = write(repo, claims={"cagr": 0.30}, tolerance={"cagr": 0.005}, claims_window=window)
+    commit(repo, "2016-06-01")
+    load = Prices()
+
+    line = gates.run_gate(load_strategy(path), 1, load)
+    assert line["passed"] is True
+    assert line["metrics"]["years"] == pytest.approx(
+        years(pd.Timestamp("2012-01-03"), pd.Timestamp("2014-12-31"))
+    )
+    assert load.calls[-1][2] == date(2014, 12, 31)
+    assert line["frozen_at"] == "2016-06-01"
+
+
+def test_gate_1_coverage_uses_the_claims_window(repo):
+    path = write(repo, claims_window="(date(2013, 1, 2), date(2015, 12, 31))")
+    commit(repo, "2016-06-01")
+    covered = synthetic_prices().loc["2013-01-02":]  # misses in_sample's start, covers the claims
+
+    assert gates.run_gate(load_strategy(path), 1, Prices(covered))["passed"] is not None
+
+
+@pytest.mark.parametrize(
+    "window",
+    [(date(2014, 1, 1), date(2013, 1, 1)), (date(2013, 1, 1),), ("2013-01-01", "2014-01-01")],
+)
+def test_an_invalid_claims_window_is_rejected(window):
+    with pytest.raises(ValueError, match="claims_window"):
+        Spec(**{**VALID, "claims_window": window})

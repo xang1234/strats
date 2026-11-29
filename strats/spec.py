@@ -36,7 +36,7 @@ class Spec:
     source: str  # "concretum" | "ssrn" | "alpha-architect" | "own" | ...
     url: str | None
     published: date | None  # None for own research: the freeze date then comes from git
-    in_sample: tuple[date, date]
+    in_sample: tuple[date, date]  # the data the rules were designed on; sets the freeze date
     universe: tuple[str, ...]  # symbols in the data layer's namespace
     rebalance: str  # "M" | "W" | "D"
     signal_lag: int  # bars between signal and fill in gate 2 and live
@@ -44,6 +44,9 @@ class Spec:
     tolerance: Mapping[str, float]  # gate 1 absolute tolerance, one per claim
     oos_pass: Mapping[str, float]  # gate 2 thresholds, e.g. {"sharpe_min": 0.3, "years_min": 3}
     cost_bps: float  # per-side cost assumed in backtests
+    # Where the claims were measured, when that is not in_sample: a later update of a paper, or a
+    # stretch our data covers. Gate 1 checks claims here; the freeze date still ignores it.
+    claims_window: tuple[date, date] | None = None
 
     def __post_init__(self) -> None:
         def require(ok, problem: str) -> None:
@@ -66,6 +69,16 @@ class Spec:
             and all(_is_date(d) for d in self.in_sample)
             and self.in_sample[0] < self.in_sample[1],
             "in_sample must be (start, end) dates with start < end",
+        )
+        require(
+            self.claims_window is None
+            or (
+                isinstance(self.claims_window, tuple)
+                and len(self.claims_window) == 2
+                and all(_is_date(d) for d in self.claims_window)
+                and self.claims_window[0] < self.claims_window[1]
+            ),
+            "claims_window must be None or (start, end) dates with start < end",
         )
         require(
             isinstance(self.universe, tuple)
@@ -112,6 +125,11 @@ class Spec:
         # Copies behind read-only views, so neither weights() nor the caller's dict can edit them.
         for name in ("claims", "tolerance", "oos_pass"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+
+    @property
+    def gate_1_window(self) -> tuple[date, date]:
+        """The window gate 1 checks the claims on."""
+        return self.claims_window or self.in_sample
 
     def reproduces_claims(self, metrics: dict[str, float]) -> bool:
         """Gate 1: every claimed metric within its tolerance."""

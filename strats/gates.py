@@ -1,6 +1,6 @@
 """Pre-registered gates: run a committed strategy against its spec, append the result to its ledger.
 
-Gate 1 reproduces every claim within tolerance on the in-sample window with the paper's timing
+Gate 1 reproduces every claim within tolerance on the claims window (spec.gate_1_window) with the paper's timing
 (signal_lag 0), and its latest line decides. Gate 2 meets every oos_pass threshold on data strictly
 after the freeze date with the spec's signal_lag. It runs once per freeze date, so its first line
 for that date decides, and an edit that keeps the freeze date (any edit to a published paper)
@@ -105,7 +105,7 @@ COVERAGE_SLACK = pd.Timedelta(days=7)  # holidays and weekends at the window's e
 
 def _require_coverage(window: pd.DataFrame, spec: Spec) -> None:
     """Gate 1 must replicate the whole claimed sample, not whatever history the data source has."""
-    start, end = pd.Timestamp(spec.in_sample[0]), pd.Timestamp(spec.in_sample[1])
+    start, end = (pd.Timestamp(d) for d in spec.gate_1_window)
     firsts = {s: window[s].first_valid_index() for s in spec.universe}
     late = {
         s: f"{d:%F}" if d is not None else "none"
@@ -114,9 +114,9 @@ def _require_coverage(window: pd.DataFrame, spec: Spec) -> None:
     }
     if late or window.index[-1] < end - COVERAGE_SLACK:
         raise GateRefused(
-            f"prices do not cover the in-sample window {start:%F}..{end:%F}: first prices "
-            f"{late or 'ok'}, last {window.index[-1]:%F}. Use a source with the full history "
-            "or shorten in_sample to what the data covers."
+            f"prices do not cover the claims window {start:%F}..{end:%F}: first prices "
+            f"{late or 'ok'}, last {window.index[-1]:%F}. Use a source with the full history, "
+            "or set claims_window to a published result our data covers."
         )
 
 
@@ -147,11 +147,11 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
         )
 
     try:
-        prices = load(spec.universe, None, spec.in_sample[1] if gate == 1 else None)
+        prices = load(spec.universe, None, spec.gate_1_window[1] if gate == 1 else None)
     except ValueError as bad:  # strats.data.DataIntegrityError and other rejected data
         raise GateRefused(f"prices for {spec.id} were rejected: {bad}") from bad
     if gate == 1:
-        start, end = spec.in_sample
+        start, end = spec.gate_1_window
         window, lag = prices.loc[pd.Timestamp(start) : pd.Timestamp(end)], 0
     else:
         window, lag = prices.loc[prices.index > pd.Timestamp(frozen)], spec.signal_lag
