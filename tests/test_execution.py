@@ -503,7 +503,42 @@ def tws(monkeypatch):
     module.Order = module.Contract = types.SimpleNamespace
     module.RequestError = type("RequestError", (Exception,), {})
     monkeypatch.setitem(sys.modules, "ib_async", module)
+    monkeypatch.setattr(ibkr, "ACK_SECONDS", 0.05)
     return tws
+
+
+def test_a_startup_sync_that_timed_out_does_not_connect(tws):
+    tws.sync_errors = ["positions request timed out"]
+    with pytest.raises(ConnectionError):
+        ibkr.IBKR()
+
+
+def test_positions_come_from_tws_now_not_the_startup_cache(tws):
+    def position(account, symbol, shares):
+        contract = types.SimpleNamespace(symbol=symbol, secType="STK", conId=1)
+        return types.SimpleNamespace(account=account, contract=contract, position=shares)
+
+    tws.live = [position("DU1", "SPY", 10), position("DU2", "IEF", 5), position("DU1", "IEF", 0)]
+    assert ibkr.IBKR().positions() == {"SPY": 10}
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("warningText", "order would exceed the position limit"),
+        ("status", ""),
+        ("status", "Inactive"),
+        ("initMarginAfter", str(sys.float_info.max)),  # IBKR's unset double
+        ("initMarginAfter", ""),
+        ("equityWithLoanAfter", "nan"),
+        ("initMarginAfter", "100000.5"),  # more margin than equity
+    ],
+)
+def test_what_if_clears_only_a_complete_answer_within_equity(tws, field, value):
+    broker = ibkr.IBKR()
+    assert broker.what_if(INSTRUMENTS["SPY"], Order("SPY", 10)) is None
+    setattr(tws.state, field, value)
+    assert broker.what_if(INSTRUMENTS["SPY"], Order("SPY", 10))
 
 
 def test_sessions_come_from_the_contract_calendar(tws):
@@ -514,3 +549,30 @@ def test_sessions_come_from_the_contract_calendar(tws):
     tws.sessions = ["20261130"]
     with pytest.raises(plan.Refused):
         broker.previous_session(INSTRUMENTS["SPY"], today)
+
+
+@pytest.mark.parametrize("zones", [[], ["US/Eastern", "US/Eastern"], [""]], ids=["0", "2", "no-tz"])
+def test_contract_details_that_are_not_one_zoned_contract_refuse(tws, zones):
+    tws.details = [contract_details(z) for z in zones]
+    with pytest.raises(plan.Refused):
+        ibkr.IBKR().session_close(INSTRUMENTS["SPY"], MONDAY_3PM.date())
+
+
+@pytest.mark.parametrize(
+    "status, accepted",
+    [
+        ("Submitted", True),
+        ("PreSubmitted", True),
+        ("ApiPending", False),
+        ("ValidationError", False),
+        ("Cancelled", False),
+    ],
+)
+def test_place_returns_only_once_tws_holds_the_order(tws, status, accepted):
+    tws.status = status
+    broker = ibkr.IBKR()
+    if accepted:
+        broker.place(INSTRUMENTS["SPY"], Order("SPY", 10), REF)
+    else:
+        with pytest.raises(RuntimeError):
+            broker.place(INSTRUMENTS["SPY"], Order("SPY", 10), REF)

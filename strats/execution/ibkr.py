@@ -3,7 +3,9 @@
 ib_async is the optional `ibkr` extra, so it is imported when IBKR() connects, never at import.
 """
 
+import math
 import os
+import sys
 import time as clock
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime, timedelta
@@ -18,6 +20,9 @@ NEW_YORK = ZoneInfo("America/New_York")
 PAPER_PREFIX = "DU"  # IBKR paper account ids start with DU
 EARLY_CLOSE_MARGIN = timedelta(minutes=15)  # how long before an early close MOC entry stops
 DONE = frozenset({"Filled", "Cancelled", "ApiCancelled", "Inactive"})  # ib_async DoneStates
+ACCEPTED = frozenset({"PreSubmitted", "Submitted"})  # TWS holds the order for the close
+ACK_SECONDS = 10  # how long TWS has to accept each placed order
+UNSET_DOUBLE = sys.float_info.max  # ib_async.util.UNSET_DOUBLE: IBKR sent no value
 
 
 def order_ref(portfolio: str, today: date) -> str:
@@ -136,6 +141,23 @@ def pending_quantities(trades: Iterable, ref: str) -> dict[str, float]:
     return out
 
 
+def what_if_problem(state) -> str | None:
+    """Why an ib_async whatIf OrderState does not clear its order, or None when it does."""
+    if state.warningText:
+        return state.warningText
+    if not state.status or state.status in DONE:
+        return f"whatIf status is {state.status or 'empty'}"
+    try:
+        margin, equity = float(state.initMarginAfter), float(state.equityWithLoanAfter)
+    except ValueError:
+        margin = equity = math.nan
+    if not all(math.isfinite(v) and v != UNSET_DOUBLE for v in (margin, equity)):
+        return "whatIf sent no initMarginAfter or equityWithLoanAfter"
+    if margin > equity:
+        return f"initial margin after {margin:,.0f} would exceed equity with loan {equity:,.0f}"
+    return None
+
+
 def moc_order_fields(order: Order, ref: str, account: str) -> dict:
     """ib_async Order fields for a market-on-close day order tagged ref."""
     return {
@@ -165,6 +187,8 @@ class IBKR:
             os.environ.get("STRATS_IB_HOST", "127.0.0.1"),
             int(os.environ.get("STRATS_IB_PORT", "7497")),  # TWS paper
             clientId=int(os.environ.get("STRATS_IB_CLIENT_ID", "1")),
+            timeout=30,
+            raiseSyncErrors=True,  # a startup sync that timed out raises, not half a cache
         )
         accounts = self.ib.managedAccounts()
         if len(accounts) != 1:
@@ -188,10 +212,10 @@ class IBKR:
 
     def positions(self) -> dict[str, float]:
         held: dict[str, float] = {}
-        for p in self.ib.positions(self._account):
+        for p in self.ib.reqPositions():  # asks TWS now; IB.positions() is the startup cache
             c = p.contract
             key = c.symbol if c.secType == "STK" else f"{c.symbol}:{c.secType}:{c.conId}"
-            if p.position:
+            if p.account == self._account and p.position:
                 held[key] = held.get(key, 0) + p.position
         return held
 
@@ -210,8 +234,14 @@ class IBKR:
         return max(days)
 
     def session_close(self, instrument: Instrument, today: date) -> datetime | None:
-        [details] = self.ib.reqContractDetails(self._contract(instrument))
-        for session in details.liquidSessions():
+        try:
+            details = self.ib.reqContractDetails(self._contract(instrument))
+        except (self._ib_async.RequestError, TimeoutError) as failed:
+            raise Refused(f"no contract details for {instrument.symbol}: {failed}") from failed
+        if len(details) != 1 or not details[0].timeZoneId:
+            zones = [d.timeZoneId for d in details]
+            raise Refused(f"{instrument.symbol}: want one contract with a time zone, got {zones}")
+        for session in details[0].liquidSessions():
             if session.start.astimezone(NEW_YORK).date() == today:
                 return session.end
         return None
@@ -223,21 +253,21 @@ class IBKR:
             state = self.ib.whatIfOrder(self._contract(instrument), moc)
         except (self._ib_async.RequestError, TimeoutError) as failed:
             return str(failed) or type(failed).__name__
-        return None if state else "no whatIf answer"
+        return what_if_problem(state) if state else "no whatIf answer"
 
     def place(self, instrument: Instrument, order: Order, ref: str) -> None:
-        """Place one order and wait for TWS to acknowledge it."""
+        """Place one order and return once TWS holds it for the close, else raise."""
         trade = self.ib.placeOrder(
             self._contract(instrument),
             self._ib_async.Order(**moc_order_fields(order, ref, self._account)),
         )
-        deadline = clock.monotonic() + 10
-        while trade.orderStatus.status == "PendingSubmit":
-            if clock.monotonic() > deadline:
-                raise TimeoutError("TWS has not acknowledged the order; rerun to reconcile")
+        deadline = clock.monotonic() + ACK_SECONDS
+        while (status := trade.orderStatus.status) not in ACCEPTED:
+            if status in DONE or status == "ValidationError" or clock.monotonic() > deadline:
+                raise RuntimeError(
+                    f"TWS left the {order} order {status}, not accepted; see TWS, then rerun"
+                )
             self.ib.waitOnUpdate(timeout=1)
-        if trade.orderStatus.status in DONE:
-            raise RuntimeError(f"IBKR rejected or cancelled the {order} order; see TWS")
 
     def _contract(self, i: Instrument):
         return self._ib_async.Contract(
