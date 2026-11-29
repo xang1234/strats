@@ -118,7 +118,13 @@ def target(
 def should_trade(
     target: Target, positions: Mapping[str, float], pending: Mapping[str, float]
 ) -> bool:
-    """True on a sleeve's fill day, or while the account holds none of the universe."""
+    """True on a sleeve's fill day, or while the account holds none of the universe.
+
+    Never true with no eligible sleeve: an empty plan must not sell what the account holds.
+    Selling a dropped portfolio is a deliberate kill-switch step, not a side effect of a run.
+    """
+    if not target.universe:
+        return False
     # ponytail: a missed fill day (refused, or not run) waits for the sleeve's next row, and a
     # dropped sleeve's holdings sell at the next rebalance. Add a catch-up rule if either bites.
     return target.fills_today or not any(
