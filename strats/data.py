@@ -46,6 +46,8 @@ def load(
     """
     start = pd.Timestamp(start)
     end = min(pd.Timestamp(end), _today() - pd.Timedelta(days=1))
+    if start > end:
+        raise DataIntegrityError(f"empty range {start:%F}..{end:%F} (loads end at yesterday)")
     root = Path(cache_dir or os.environ.get("STRATS_DATA_DIR", "data")) / source
     columns, fresh = {}, {}
     for symbol in symbols:
@@ -82,7 +84,7 @@ def _cached(symbol: str, start: pd.Timestamp, end: pd.Timestamp, source: str, ro
 
     close = SOURCES[source](symbol, lo.date(), hi.date())
     close.index = pd.DatetimeIndex(close.index).as_unit("us")  # pandas 3 default; Parquet has no "s"
-    close = close.loc[:hi]
+    close = close[close.index <= hi]
     if close.empty:
         raise DataIntegrityError(f"{source} returned no prices for {symbol} {lo:%F}..{hi:%F}")
     _check(close.to_frame(symbol))

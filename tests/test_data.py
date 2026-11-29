@@ -115,3 +115,18 @@ def test_more_bad_prices_are_rejected_and_not_cached(monkeypatch, tmp_path, plan
     with pytest.raises(data.DataIntegrityError, match=message):
         data.load(["B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
     assert not (tmp_path / "fake" / "B.parquet").exists()
+
+
+def test_unsorted_source_is_rejected_not_truncated(monkeypatch, tmp_path):
+    fake_source(monkeypatch, {"B": CLEAN})
+    monkeypatch.setitem(data.SOURCES, "fake", lambda symbol, start, end: CLEAN[::-1])
+    with pytest.raises(data.DataIntegrityError, match="duplicated or out of order"):
+        data.load(["B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+
+
+def test_range_ending_before_it_starts_raises_without_fetching(monkeypatch, tmp_path):
+    calls = fake_source(monkeypatch, {"A": CLEAN})
+    monkeypatch.setattr(data, "_today", lambda: pd.Timestamp("2020-02-14"))
+    with pytest.raises(data.DataIntegrityError, match="empty range"):
+        data.load(["A"], "2020-02-14", "2020-02-14", "fake", tmp_path)
+    assert calls == []
