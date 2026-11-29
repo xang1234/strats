@@ -700,3 +700,15 @@ def test_gate_1_refuses_prices_that_cover_only_part_of_the_in_sample_window(repo
     with pytest.raises(gates.GateRefused):
         gates.run_gate(load_strategy(path), 1, Prices(frame))
     assert ledger_lines(repo) == []
+
+
+def test_rejected_price_data_refuses_instead_of_crashing(repo):
+    path = write(repo)
+    commit(repo, "2016-06-01")
+
+    def bad_load(symbols, start, end):
+        raise ValueError("AAA: price <= 0 on 2014-03-03")  # what strats.data raises
+
+    with pytest.raises(gates.GateRefused, match="rejected"):
+        gates.run_gate(load_strategy(path), 1, bad_load)
+    assert ledger_lines(repo) == []

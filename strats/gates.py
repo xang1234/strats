@@ -146,12 +146,14 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
             "date, so a changed hypothesis needs a new id or a later freeze"
         )
 
+    try:
+        prices = load(spec.universe, None, spec.in_sample[1] if gate == 1 else None)
+    except ValueError as bad:  # strats.data.DataIntegrityError and other rejected data
+        raise GateRefused(f"prices for {spec.id} were rejected: {bad}") from bad
     if gate == 1:
         start, end = spec.in_sample
-        prices = load(spec.universe, None, end)
         window, lag = prices.loc[pd.Timestamp(start) : pd.Timestamp(end)], 0
     else:
-        prices = load(spec.universe, None, None)
         window, lag = prices.loc[prices.index > pd.Timestamp(frozen)], spec.signal_lag
     if len(window) < 2:
         raise GateRefused(f"gate {gate} has {len(window)} price rows in its window; it needs 2")
