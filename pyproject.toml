@@ -10,6 +10,9 @@ dependencies = [
     "yfinance>=1.8.0",
 ]
 
+[project.scripts]
+strats = "strats.cli:main"
+
 [project.optional-dependencies]
 ibkr = ["ib_async>=2.0"]
 
