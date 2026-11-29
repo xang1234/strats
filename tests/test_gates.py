@@ -682,3 +682,20 @@ def test_a_gate_runs_a_packaged_strategy_with_relative_imports_and_dataclasses(r
 
     assert gates.run_gate(strategy, 1, Prices())["passed"] is True
     assert gates.highest_valid_gate(strategy) == 1
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        synthetic_prices().loc["2013-01-02":],  # data starts two years into the claimed sample
+        synthetic_prices().loc[:"2015-06-30"],  # data ends half a year before it
+    ],
+    ids=["late-start", "early-end"],
+)
+def test_gate_1_refuses_prices_that_cover_only_part_of_the_in_sample_window(repo, frame):
+    path = write(repo)
+    commit(repo, "2016-06-01")
+
+    with pytest.raises(gates.GateRefused, match="do not cover the in-sample window"):
+        gates.run_gate(load_strategy(path), 1, Prices(frame))
+    assert ledger_lines(repo) == []

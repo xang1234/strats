@@ -100,6 +100,26 @@ def _load_exact(strategy: ModuleType, source: bytes) -> ModuleType:
     return module
 
 
+COVERAGE_SLACK = pd.Timedelta(days=7)  # holidays and weekends at the window's edges
+
+
+def _require_coverage(window: pd.DataFrame, spec: Spec) -> None:
+    """Gate 1 must replicate the whole claimed sample, not whatever history the data source has."""
+    start, end = pd.Timestamp(spec.in_sample[0]), pd.Timestamp(spec.in_sample[1])
+    firsts = {s: window[s].first_valid_index() for s in spec.universe}
+    late = {
+        s: f"{d:%F}" if d is not None else "none"
+        for s, d in firsts.items()
+        if d is None or d > start + COVERAGE_SLACK
+    }
+    if late or window.index[-1] < end - COVERAGE_SLACK:
+        raise GateRefused(
+            f"prices do not cover the in-sample window {start:%F}..{end:%F}: first prices "
+            f"{late or 'ok'}, last {window.index[-1]:%F}. Use a source with the full history "
+            "or shorten in_sample to what the data covers."
+        )
+
+
 def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dict:
     """Run one gate, append its ledger line, and return the line."""
     if gate not in GATES:
@@ -130,6 +150,7 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
         start, end = spec.in_sample
         prices = load(spec.universe, None, end)
         window, lag = prices.loc[pd.Timestamp(start) : pd.Timestamp(end)], 0
+        _require_coverage(window, spec)
     else:
         prices = load(spec.universe, None, None)
         window, lag = prices.loc[prices.index > pd.Timestamp(frozen)], spec.signal_lag
