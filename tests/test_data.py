@@ -138,3 +138,16 @@ def test_none_bounds_mean_all_history_up_to_yesterday(monkeypatch, tmp_path):
     prices = data.load(["A"], None, None, "fake", tmp_path)
     assert prices.index[0] == pd.Timestamp("2020-01-01")
     assert prices.index[-1] == pd.Timestamp("2020-03-30")
+
+
+def test_gap_cached_by_a_one_symbol_load_is_refetched_once_another_symbol_exposes_it(
+    monkeypatch, tmp_path
+):
+    fake_source(monkeypatch, {"A": CLEAN.drop(pd.Timestamp("2020-02-14")), "B": CLEAN})
+    data.load(["A"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    with pytest.raises(data.DataIntegrityError, match="A: no price on 2020-02-14"):
+        data.load(["A", "B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+
+    fake_source(monkeypatch, {"A": CLEAN, "B": CLEAN})
+    prices = data.load(["A", "B"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    assert pd.Timestamp("2020-02-14") in prices.index

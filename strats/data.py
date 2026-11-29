@@ -63,7 +63,14 @@ def load(
         raise DataIntegrityError(f"no prices for {list(columns)} {start:%F}..{end:%F}")
     # ponytail: a missing day shows up only against the other symbols' days, so a
     # one-symbol load cannot see gaps. Add an exchange calendar when a spec needs that.
-    _check(prices)
+    try:
+        _check(prices)
+    except DataIntegrityError:
+        # A gap cached by an earlier one-symbol load only shows up here. Drop this load's
+        # cache so the retry refetches after the vendor repairs it.
+        for symbol in columns:
+            (root / f"{symbol}.parquet").unlink(missing_ok=True)
+        raise
     # Cache only after the cross-symbol check, so a rejected fetch is refetched next time.
     for symbol, frame in fresh.items():
         _write(frame, root / f"{symbol}.parquet")
