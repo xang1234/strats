@@ -65,7 +65,8 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
             if missing := sorted(set(universe) - set(instruments)):
                 raise plan.Refused(f"{sleeve.id} trades {missing}, which instruments.toml lacks")
             prices = data.load(universe, None, None)  # the same call gate 2 makes
-            books.append((sleeve.share, universe, strategy.weights(prices), prices.index))
+            before = strategy.weights(prices.iloc[:-1])  # what yesterday's run saw
+            books.append((sleeve.share, universe, strategy.weights(prices), prices.index, before))
         target = plan.target(books)
         month_ago = datetime.now(ibkr.NEW_YORK).date() - timedelta(days=30)
         closes = data.load(tuple(instruments), month_ago, None)

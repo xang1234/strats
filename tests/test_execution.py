@@ -22,7 +22,8 @@ FRIDAY = CLOSES[-1]
 def book(rows: dict[str, dict[str, float]], share=1.0, universe=("SPY", "IEF"), closes=CLOSES):
     weights = pd.DataFrame.from_dict(rows, orient="index")
     weights.index = pd.DatetimeIndex(weights.index)
-    return share, universe, weights, closes
+    # Yesterday's run knew the rows dated up to the bar before closes[-1].
+    return share, universe, weights, closes, weights.loc[: closes[-2]]
 
 
 def strategy(signal_lag=1):
@@ -485,7 +486,7 @@ class FakeTWS:
 
     def placeOrder(self, contract, order):
         self.trade = types.SimpleNamespace(
-            orderStatus=types.SimpleNamespace(status="PendingSubmit")
+            orderStatus=types.SimpleNamespace(status=getattr(self, "first_status", "PendingSubmit"))
         )
         return self.trade
 
@@ -576,3 +577,27 @@ def test_place_returns_only_once_tws_holds_the_order(tws, status, accepted):
     else:
         with pytest.raises(RuntimeError):
             broker.place(INSTRUMENTS["SPY"], Order("SPY", 10), REF)
+
+
+def test_a_row_a_strategy_emits_a_bar_late_still_fills_once():
+    """A month end on a weekday holiday (Memorial Day 2027-05-31): GTAA's 05-28 row exists only
+    once June's first close is in, so it must fill on the next run, and only that run."""
+    days = pd.DatetimeIndex(["2027-05-27", "2027-05-28", "2027-06-01"])
+    april = {"SPY": 0.6, "IEF": 0.0}
+    may = {"SPY": 0.0, "IEF": 0.6}
+    weights = pd.DataFrame([april, may], index=pd.DatetimeIndex(["2027-04-30", "2027-05-28"]))
+    before = weights.loc[:"2027-04-30"]  # through 05-28, the 05-28 row was not yet known
+    late = plan.target([(1.0, ("SPY", "IEF"), weights, days, before)])
+    assert late.fills_today and late.weights["IEF"] == 0.6
+
+    next_day = days.append(pd.DatetimeIndex(["2027-06-02"]))
+    again = plan.target([(1.0, ("SPY", "IEF"), weights, next_day, weights)])
+    assert not again.fills_today
+
+
+def test_a_transient_validation_error_is_waited_out(tws):
+    """Warning 399 before 09:30 marks the order ValidationError while it stays live, then TWS
+    reports PreSubmitted."""
+    tws.first_status = "ValidationError"
+    tws.status = "PreSubmitted"
+    ibkr.IBKR().place(INSTRUMENTS["SPY"], Order("SPY", 10), REF)

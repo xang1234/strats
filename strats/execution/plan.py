@@ -102,25 +102,29 @@ def eligible(
 
 
 def target(
-    books: Iterable[tuple[float, Iterable[str], pd.DataFrame, pd.DatetimeIndex]],
+    books: Iterable[tuple[float, Iterable[str], pd.DataFrame, pd.DatetimeIndex, pd.DataFrame]],
 ) -> Target:
-    """Blend (share, universe, weights, closes) books into one target.
+    """Blend (share, universe, weights, closes, before) books into one target.
 
-    closes ends at yesterday, so today is the bar after closes[-1]. A sleeve's latest row dated on
-    or before closes[-1] is in force, and as in backtest.run with signal_lag 1, it fills today when
-    the first close on or after its date is closes[-1].
+    closes ends at yesterday, so today is the bar after closes[-1]. weights is the strategy run on
+    closes, and before is the same strategy run on closes without its last bar: what yesterday's
+    run saw. A sleeve's latest row dated on or before closes[-1] is in force, and it fills today
+    when it is new, dated after every row `before` holds. That is backtest.run's signal_lag 1 fill
+    for a row emitted on its own date, and a row a strategy can only emit a bar late (a month end
+    known once the next month's first close arrives) still fills, one day late, instead of never.
     """
     # ponytail: when one sleeve rebalances the whole blend resets to targets, so a non-rebalancing
     # sleeve loses its drift on those days. Keep per-sleeve books if that gap matters.
     blended, fills, universe, ends = pd.Series(dtype=float), False, set(), []
-    for share, symbols, weights, closes in books:
+    for share, symbols, weights, closes, before in books:
         universe.update(symbols)
         ends.append(closes[-1])
         rows = weights.loc[: closes[-1]]
         if rows.empty:
             continue
         blended = blended.add(share * rows.iloc[-1].fillna(0.0), fill_value=0.0)
-        fills |= bool(closes.searchsorted(rows.index[-1]) == len(closes) - 1)
+        seen = before.loc[: closes[-1]]
+        fills |= seen.empty or rows.index[-1] > seen.index[-1]
     # ponytail: long-only and unlevered, so the cash bound in orders() is the whole margin model.
     # Shorts need locate and borrow checks, and leverage needs buys sized from whatIf margin.
     if (blended < 0).any() or blended.sum() > 1 + 1e-9:

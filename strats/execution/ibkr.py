@@ -263,7 +263,9 @@ class IBKR:
         )
         deadline = clock.monotonic() + ACK_SECONDS
         while (status := trade.orderStatus.status) not in ACCEPTED:
-            if status in DONE or status == "ValidationError" or clock.monotonic() > deadline:
+            # ValidationError can be transient (Warning 399 before 09:30 leaves the order live), so
+            # only a done state or the ack deadline fails it.
+            if status in DONE or clock.monotonic() > deadline:
                 raise RuntimeError(
                     f"TWS left the {order} order {status}, not accepted; see TWS, then rerun"
                 )
