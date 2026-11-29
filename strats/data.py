@@ -9,6 +9,7 @@ import pandas as pd
 import yfinance as yf
 
 MAX_DAILY_MOVE = 0.40
+EARLIEST = "1970-01-01"  # start for an open-ended load; sources return from listing
 
 
 class DataIntegrityError(ValueError):
@@ -35,17 +36,19 @@ SOURCES: dict[str, Callable[[str, date, date], pd.Series]] = {"yfinance": _yfina
 
 def load(
     symbols: Iterable[str],
-    start: date | str,
-    end: date | str,
+    start: date | str | None,
+    end: date | str | None,
     source: str = "yfinance",
     cache_dir: Path | str | None = None,
 ) -> pd.DataFrame:
     """Adjusted closes, trading days x symbols, from `start` to `end` inclusive.
 
-    Today's bar may be a live quote, so loads end at yesterday's close at the latest.
+    `None` means no limit. Today's bar may be a live quote, so loads end at
+    yesterday's close at the latest.
     """
-    start = pd.Timestamp(start)
-    end = min(pd.Timestamp(end), _today() - pd.Timedelta(days=1))
+    yesterday = _today() - pd.Timedelta(days=1)
+    start = pd.Timestamp(start or EARLIEST)
+    end = yesterday if end is None else min(pd.Timestamp(end), yesterday)
     if start > end:
         raise DataIntegrityError(f"empty range {start:%F}..{end:%F} (loads end at yesterday)")
     root = Path(cache_dir or os.environ.get("STRATS_DATA_DIR", "data")) / source

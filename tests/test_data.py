@@ -130,3 +130,11 @@ def test_range_ending_before_it_starts_raises_without_fetching(monkeypatch, tmp_
     with pytest.raises(data.DataIntegrityError, match="empty range"):
         data.load(["A"], "2020-02-14", "2020-02-14", "fake", tmp_path)
     assert calls == []
+
+
+def test_none_bounds_mean_all_history_up_to_yesterday(monkeypatch, tmp_path):
+    fake_source(monkeypatch, {"A": CLEAN})
+    monkeypatch.setattr(data, "_today", lambda: pd.Timestamp("2020-03-31"))
+    prices = data.load(["A"], None, None, "fake", tmp_path)
+    assert prices.index[0] == pd.Timestamp("2020-01-01")
+    assert prices.index[-1] == pd.Timestamp("2020-03-30")
