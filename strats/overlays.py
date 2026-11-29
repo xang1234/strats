@@ -25,7 +25,7 @@ def vol_target(
     return on a symbol it holds, becomes cash.
     """
     returns = prices[weights.columns].pct_change(fill_method=None).to_numpy()
-    rows = weights.fillna(0.0).to_numpy()
+    rows = weights.fillna(0.0).to_numpy(dtype=float)  # int or bool weights must not truncate
     last_close = prices.index.searchsorted(weights.index, side="right") - 1
     scaled = np.zeros_like(rows)
     for i, (end, row) in enumerate(zip(last_close, rows)):
@@ -43,7 +43,7 @@ def vol_target(
 def tranche(weights_fn: Weights, n: int) -> Weights:
     """n copies of a monthly strategy, each run with 1/n of equity on its own rebalance days.
 
-    Copy k (k = 0..n-1) is weights_fn on a calendar that runs m = k * (21 // n) trading days
+    Copy k (k = 0..n-1) is weights_fn on a calendar that runs m = k * 21 // n trading days
     behind: the close of trading day j is labeled with the date of trading day j - m, and the
     first m closes are left out. A strategy that rebalances at each month's last close therefore
     rebalances m trading days after each real month end, reading closes only up to that day. Each
@@ -53,7 +53,8 @@ def tranche(weights_fn: Weights, n: int) -> Weights:
     Each copy is a sub-portfolio that starts with 1/n of equity and drifts with its own holdings
     between its own rows, so a row trades only the copies that rebalance on it. The result has a
     row on each day any copy rebalances, holding the copies' combined weights. backtest.run
-    charges costs on the whole portfolio, which shares them across copies by value.
+    charges costs on the whole portfolio, which shares them across copies by value. A copy whose
+    value reaches 0 (a levered loss) stays in cash, as backtest.run stops a wiped-out portfolio.
     """
     if not 1 <= n <= MONTH:
         raise ValueError(f"n must be 1..{MONTH}, one copy per trading day of a month, got {n}")
@@ -61,7 +62,10 @@ def tranche(weights_fn: Weights, n: int) -> Weights:
     def weights(prices: pd.DataFrame) -> pd.DataFrame:
         days, targets = prices.index, []  # targets[k]: copy k's {bar: weights}
         for k in range(n):
-            m = k * (MONTH // n)
+            m = k * MONTH // n  # spread evenly over the month
+            if m >= len(days):
+                targets.append({})  # too little history for this copy to start
+                continue
             rows = weights_fn(prices.iloc[m:].set_axis(days[: len(days) - m]))
             bars = days.searchsorted(rows.index) + m
             rows = rows.reindex(columns=prices.columns).fillna(0.0).to_numpy()
@@ -76,10 +80,13 @@ def tranche(weights_fn: Weights, n: int) -> Weights:
                 growth = np.nan_to_num(closes[bar] / closes[previous], nan=1.0)
                 value += (held * (growth - 1)).sum(axis=1)
                 held *= growth
+                wiped = value <= 0
+                value[wiped], held[wiped] = 0.0, 0.0
             for k, target in enumerate(targets):
                 if bar in target:
                     held[k] = target[bar] * value[k]
-            combined.append(held.sum(axis=0) / value.sum())
+            total = value.sum()
+            combined.append(held.sum(axis=0) / total if total > 0 else np.zeros(held.shape[1]))
         return pd.DataFrame(combined, index=days[bars], columns=prices.columns)
 
     return weights

@@ -84,13 +84,13 @@ def test_tranche_of_one_is_the_strategy():
 
 @pytest.mark.parametrize("n", [2, 3, 4])
 def test_tranche_equity_is_the_mean_of_copies_rebalanced_on_staggered_days(n):
-    # Copy k rebalances k * (21 // n) trading days after each month's last close. Run alone with
+    # Copy k rebalances k * 21 // n trading days after each month's last close. Run alone with
     # all of equity, its curve is n times that copy's slice, so the tranched curve is their mean.
     p = random_walk(3, symbols=3, days=500)
     month_ends = p.index.get_indexer(equal_weight_monthly(p).index)
     copies = []
     for k in range(n):
-        bars = month_ends + k * (21 // n)
+        bars = month_ends + k * 21 // n
         rows = pd.DataFrame(1 / 3, index=p.index[bars[bars < len(p)]], columns=p.columns)
         copies.append(run(rows, p, cost_bps=0).equity)
 
@@ -116,3 +116,33 @@ def test_tranching_spreads_turnover_but_does_not_lower_it():
 def test_tranche_needs_one_to_twenty_one_copies(n):
     with pytest.raises(ValueError):
         tranche(equal_weight_monthly, n)
+
+
+@pytest.mark.parametrize("raw", [1, True])
+def test_vol_target_scales_int_and_bool_weights_like_floats(raw):
+    p = alternating(0.01)
+    as_float = pd.DataFrame({"A": 1.0}, index=p.index[20:])
+    other = pd.DataFrame({"A": raw}, index=p.index[20:])
+    pd.testing.assert_frame_equal(
+        vol_target(other, p, 0.10, 10, 2.0), vol_target(as_float, p, 0.10, 10, 2.0)
+    )
+
+
+def test_tranche_with_less_history_than_a_copys_offset_skips_that_copy():
+    p = random_walk(5, days=7)
+    weights = tranche(equal_weight_monthly, 2)(p)  # copy 1 starts 10 days in
+    assert (weights.index <= p.index[-1]).all()
+
+
+def test_a_wiped_out_levered_copy_stays_in_cash():
+    days = pd.bdate_range("2020-01-01", "2020-04-30")
+    a = pd.Series(100.0, index=days)
+    a[days >= "2020-02-10"] = 40.0  # -60%: a 2x copy holding through it is wiped out
+    p = pd.DataFrame({"A": a})
+
+    def levered(prices):
+        month_ends = prices.groupby(prices.index.to_period("M")).tail(1).index
+        return pd.DataFrame(2.0, index=month_ends, columns=["A"])
+
+    weights = tranche(levered, 2)(p)
+    assert (weights["A"] <= 2.0 + 1e-12).all() and (weights["A"] >= 0).all()
