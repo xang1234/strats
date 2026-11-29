@@ -1,6 +1,7 @@
 """`strats gate <id> --gate N` and `strats status`.
 
-Exit codes: 0 pass, 1 the gate ran and failed, 2 refused (unknown id, uncommitted file, no data).
+Exit codes: 0 pass, 1 the gate ran and failed, 2 refused and wrote nothing (unknown id,
+uncommitted changes, too little data, or gate 2 already ran at this spec_sha).
 """
 
 import argparse

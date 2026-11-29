@@ -1,13 +1,15 @@
 """Pre-registered gates: run a committed strategy against its spec, append the result to its ledger.
 
 Gate 1 reproduces every claim within tolerance on the in-sample window with the paper's timing
-(signal_lag 0). Gate 2 meets every oos_pass threshold on data strictly after the freeze date with
-the spec's signal_lag. A ledger line counts only while its spec_sha matches the strategy file, so
-any edit to the file voids its gates and moves its freeze date to the commit that made the edit.
+(signal_lag 0), and its latest line decides. Gate 2 meets every oos_pass threshold on data strictly
+after the freeze date with the spec's signal_lag. It runs once per spec_sha, so its first line
+decides. A line counts only while its spec_sha matches the strategy file and its frozen_at matches
+the current freeze date, so any edit to the file voids its gates.
 """
 
 import hashlib
 import json
+import math
 import subprocess
 from collections.abc import Callable
 from datetime import date
@@ -20,6 +22,7 @@ from strats import backtest
 from strats.spec import Spec
 
 GATES = (1, 2)
+ONE_SHOT = (2,)  # gates whose first ledger line per spec_sha decides, and which never rerun
 
 # load(symbols, start, end) -> daily closes, dates x symbols. None means unbounded.
 Loader = Callable[[tuple[str, ...], date | None, date | None], pd.DataFrame]
@@ -42,20 +45,36 @@ def _git(path: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+def _uncommitted(path: Path) -> bool:
+    """True while the strategy file is untracked, ignored, or differs from HEAD."""
+    return bool(_git(path, "status", "--porcelain", "--ignored", "--", path.name))
+
+
 def freeze_date(spec: Spec, path: Path) -> date:
-    """spec.published, else the committer date of the earliest commit holding the file's bytes."""
+    """The later of the in-sample end and spec.published, or without published, the committer
+    date of the earliest commit holding the file's current bytes."""
     if spec.published:
-        return spec.published
+        return max(spec.published, spec.in_sample[1])
+    if _git(path, "rev-parse", "--is-shallow-repository") == "true":
+        raise GateRefused("shallow clone hides the commits that froze the spec; fetch full history")
     blob = _git(path, "hash-object", path.name)
-    # --find-object lists the commits that add or remove this blob; the earliest one adds it.
-    dates = _git(path, "log", "--format=%cs", f"--find-object={blob}", "--", path.name).split()
+    # --find-object lists the commits that add or remove this blob; -m diffs each merge against
+    # every parent, so a merge whose resolution produced these bytes is listed too.
+    log = ("log", "-m", "--format=%cs", f"--find-object={blob}", "--", path.name)
+    dates = _git(path, *log).split()
     if not dates:
         raise GateRefused(f"no commit holds the current {path.name}; commit it first")
-    return date.fromisoformat(min(dates))
+    return max(date.fromisoformat(min(dates)), spec.in_sample[1])
 
 
 def ledger_path(spec: Spec, path: Path) -> Path:
     return Path(_git(path, "rev-parse", "--show-toplevel")) / "ledger" / f"{spec.id}.jsonl"
+
+
+def _ledger_lines(ledger: Path) -> list[dict]:
+    if not ledger.exists():
+        return []
+    return [json.loads(raw) for raw in ledger.read_text().splitlines() if raw.strip()]
 
 
 def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dict:
@@ -65,9 +84,17 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
     if load is None:
         from strats.data import load  # deferred so callers that inject prices never need it
     spec, path = strategy.SPEC, Path(strategy.__file__)
-    if _git(path, "status", "--porcelain", "--", path.name):
-        raise GateRefused(f"{path.name} has uncommitted changes; commit it before a gate runs")
+    if _uncommitted(path):
+        raise GateRefused(f"{path.name} is untracked or has uncommitted changes; commit it first")
+    # The result must be reproducible from the recorded commit; only the ledger may differ.
+    if dirty := _git(path, "status", "--porcelain", "-uno", "--", ":(top)", ":(top,exclude)ledger"):
+        raise GateRefused(f"tracked files have uncommitted changes; commit them first:\n{dirty}")
     sha, commit, frozen = spec_sha(path), _git(path, "rev-parse", "HEAD"), freeze_date(spec, path)
+    ledger = ledger_path(spec, path)
+    if gate in ONE_SHOT and any(
+        line["gate"] == gate and line["spec_sha"] == sha for line in _ledger_lines(ledger)
+    ):
+        raise GateRefused(f"gate {gate} already ran at this spec_sha; it runs once per spec")
 
     if gate == 1:
         start, end = spec.in_sample
@@ -79,8 +106,18 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
     if len(window) < 2:
         raise GateRefused(f"gate {gate} has {len(window)} price rows in its window; it needs 2")
 
-    result = backtest.run(strategy.weights(prices), window, spec.cost_bps, lag)
+    try:
+        result = backtest.run(strategy.weights(prices), window, spec.cost_bps, lag)
+    except ValueError as invalid:
+        raise GateRefused(f"backtest rejected {spec.id}: {invalid}") from invalid
     metrics = {m: float(getattr(result, m)) for m in backtest.METRICS}
+    if gate == 2 and result.years < spec.oos_pass["years_min"]:
+        raise GateRefused(
+            f"gate 2 has {result.years:.2f} years after {frozen}, below years_min "
+            f"{spec.oos_pass['years_min']}; wait for more data"
+        )
+    if not all(math.isfinite(v) for v in metrics.values()):
+        raise GateRefused(f"non-finite metrics {metrics}")
     passed = spec.reproduces_claims(metrics) if gate == 1 else spec.passes_oos(metrics)
 
     line = {
@@ -91,26 +128,30 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
         "metrics": metrics,
         "passed": passed,
     }
-    ledger = ledger_path(spec, path)
     ledger.parent.mkdir(exist_ok=True)
     with ledger.open("a") as f:
-        f.write(json.dumps(line) + "\n")
+        f.write(json.dumps(line, allow_nan=False) + "\n")
     return line
 
 
 def highest_valid_gate(strategy: ModuleType) -> int:
-    """Highest n such that gates 1..n each passed on their latest run at the current spec_sha."""
+    """Highest n such that gates 1..n each passed at the current spec_sha and freeze date.
+
+    0 while the strategy file is untracked or has uncommitted changes.
+    """
     spec, path = strategy.SPEC, Path(strategy.__file__)
-    ledger = ledger_path(spec, path)
-    if not ledger.exists():
+    if _uncommitted(path):
         return 0
-    sha = spec_sha(path)
-    latest: dict[int, bool] = {}
-    for raw in ledger.read_text().splitlines():
-        line = json.loads(raw)
-        if line["spec_sha"] == sha:
-            latest[line["gate"]] = line["passed"]
+    sha, frozen = spec_sha(path), freeze_date(spec, path).isoformat()
+    deciding: dict[int, dict] = {}
+    for line in _ledger_lines(ledger_path(spec, path)):
+        if line["spec_sha"] != sha:
+            continue
+        if line["gate"] in ONE_SHOT:
+            deciding.setdefault(line["gate"], line)  # the first line decides
+        else:
+            deciding[line["gate"]] = line  # the latest line decides
     n = 0
-    while latest.get(n + 1):
+    while (line := deciding.get(n + 1)) and line["passed"] and line["frozen_at"] == frozen:
         n += 1
     return n

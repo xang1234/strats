@@ -1,9 +1,12 @@
 """A strategy's pre-registered rules: what it trades, what it claims, and what its gates require."""
 
+import math
 import operator
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from types import MappingProxyType
 
 from strats.backtest import METRICS
 
@@ -20,7 +23,11 @@ def _oos_rule(key: str):
 
 
 def _is_number(x) -> bool:
-    return isinstance(x, int | float) and not isinstance(x, bool)
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _is_date(x) -> bool:
+    return isinstance(x, date) and not isinstance(x, datetime)
 
 
 @dataclass(frozen=True)
@@ -33,9 +40,9 @@ class Spec:
     universe: tuple[str, ...]  # symbols in the data layer's namespace
     rebalance: str  # "M" | "W" | "D"
     signal_lag: int  # bars between signal and fill in gate 2 and live
-    claims: dict[str, float]  # gate 1 targets, e.g. {"sharpe": 0.68, "max_dd": -0.117}
-    tolerance: dict[str, float]  # gate 1 absolute tolerance, one per claim
-    oos_pass: dict[str, float]  # gate 2 thresholds, e.g. {"sharpe_min": 0.3, "years_min": 3}
+    claims: Mapping[str, float]  # gate 1 targets, e.g. {"sharpe": 0.68, "max_dd": -0.117}
+    tolerance: Mapping[str, float]  # gate 1 absolute tolerance, one per claim
+    oos_pass: Mapping[str, float]  # gate 2 thresholds, e.g. {"sharpe_min": 0.3, "years_min": 3}
     cost_bps: float  # per-side cost assumed in backtests
 
     def __post_init__(self) -> None:
@@ -46,13 +53,17 @@ class Spec:
         require(isinstance(self.id, str) and _SLUG.fullmatch(self.id), "id must be a slug")
         require(isinstance(self.source, str) and self.source, "source must be non-empty")
         require(
-            self.published is None or isinstance(self.published, date),
-            "published must be a date or None",
+            self.published is None or _is_date(self.published),
+            "published must be a date (not a datetime) or None",
+        )
+        require(
+            self.published is None or self.published <= date.today(),
+            "published must not be in the future",
         )
         require(
             isinstance(self.in_sample, tuple)
             and len(self.in_sample) == 2
-            and all(isinstance(d, date) for d in self.in_sample)
+            and all(_is_date(d) for d in self.in_sample)
             and self.in_sample[0] < self.in_sample[1],
             "in_sample must be (start, end) dates with start < end",
         )
@@ -71,20 +82,20 @@ class Spec:
             "signal_lag must be an int >= 0",
         )
         require(
-            isinstance(self.claims, dict) and self.claims and set(self.claims) <= set(METRICS),
+            isinstance(self.claims, Mapping) and self.claims and set(self.claims) <= set(METRICS),
             f"claims must be a non-empty dict keyed by {METRICS}",
         )
         require(
-            isinstance(self.tolerance, dict) and self.tolerance.keys() == self.claims.keys(),
+            isinstance(self.tolerance, Mapping) and self.tolerance.keys() == self.claims.keys(),
             "tolerance needs exactly one entry per claim",
         )
-        require(all(_is_number(v) for v in self.claims.values()), "claims must be numbers")
+        require(all(_is_number(v) for v in self.claims.values()), "claims must be finite numbers")
         require(
             all(_is_number(v) and v >= 0 for v in self.tolerance.values()),
-            "tolerances must be numbers >= 0",
+            "tolerances must be finite numbers >= 0",
         )
         require(
-            isinstance(self.oos_pass, dict) and self.oos_pass,
+            isinstance(self.oos_pass, Mapping) and self.oos_pass,
             "oos_pass must be a non-empty dict, or gate 2 passes anything",
         )
         for key in self.oos_pass:
@@ -95,9 +106,12 @@ class Spec:
         )
         require(
             all(_is_number(v) for v in self.oos_pass.values()),
-            "oos_pass thresholds must be numbers",
+            "oos_pass thresholds must be finite numbers",
         )
         require(_is_number(self.cost_bps) and self.cost_bps >= 0, "cost_bps must be >= 0")
+        # Copies behind read-only views, so neither weights() nor the caller's dict can edit them.
+        for name in ("claims", "tolerance", "oos_pass"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
 
     def reproduces_claims(self, metrics: dict[str, float]) -> bool:
         """Gate 1: every claimed metric within its tolerance."""
