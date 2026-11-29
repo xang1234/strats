@@ -17,7 +17,8 @@ TARGET = 0.10  # the paper's sigma*
 # The paper does not state the window. It is the N whose uncapped, cost-free index best matches
 # Table 2's rolling 252-day volatility statistics for HistVol (AvgVol 11.50, VVol 0.68, V1 10.05,
 # V5 10.33, V50 11.43, V95 12.71, V99 12.96), which are not among the claims below.
-LOOKBACK = 21  # provisional until identified as above
+# N = 20 misses them by 0.17 points rms; 21 by 0.22, 14 by 0.37, 63 by 0.93, 252 by 2.89.
+LOOKBACK = 20
 MAX_LEV = 2.0  # the paper sets no cap; 2x is Reg T's limit for positions held overnight
 
 SPEC = Spec(
