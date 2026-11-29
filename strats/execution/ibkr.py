@@ -47,7 +47,7 @@ def run(
     # ponytail: the account is strats' alone, so a holding it cannot price refuses the run.
     if unknown := sorted({*positions, *pending, *targeted} - set(instruments)):
         raise Refused(f"{unknown} are not in instruments.toml, so strats cannot price them")
-    if not plan.should_trade(target, positions, pending):
+    if not plan.should_trade(target, positions):
         print("no sleeve fills today and the account holds its universe; nothing to do")
         return []
     # ponytail: NAV at yesterday's closes, not live NetLiquidation, so every run in a day plans

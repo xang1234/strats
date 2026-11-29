@@ -1,3 +1,4 @@
+import dataclasses
 import sys
 import tomllib
 import types
@@ -14,6 +15,7 @@ from strats.spec import Spec
 
 PRICES = {"SPY": 500.0, "IEF": 100.0}
 CLOSES = pd.DatetimeIndex(["2026-11-24", "2026-11-25", "2026-11-27"])  # Thanksgiving skipped
+FRIDAY = CLOSES[-1]
 
 
 def book(rows: dict[str, dict[str, float]], share=1.0, universe=("SPY", "IEF"), closes=CLOSES):
@@ -45,36 +47,45 @@ def test_two_sleeves_whose_trades_cancel_net_to_no_orders():
     a = book({"2026-11-25": {"SPY": 0.4, "IEF": 0.6}, "2026-11-27": {"SPY": 0.6, "IEF": 0.4}}, 0.5)
     b = book({"2026-11-25": {"SPY": 0.6, "IEF": 0.4}, "2026-11-27": {"SPY": 0.4, "IEF": 0.6}}, 0.5)
     target = plan.target([a, b])
-    assert target.fills_today
+    assert target.fills_today and target.as_of == FRIDAY
     assert target.weights.to_dict() == pytest.approx({"SPY": 0.5, "IEF": 0.5})
     held = {"SPY": 100, "IEF": 500}  # 50,000 each of a 100,000 NAV
     assert plan.orders(target.weights, 100_000, held, {}, PRICES) == []
 
 
-def test_pending_orders_equal_to_the_deltas_emit_nothing():
+def test_every_run_in_a_day_plans_one_batch_and_orders_only_what_is_not_pending():
+    # 60/40 of 100,000 cash keeps 2% back: 98% of 120 SPY is 117.6, of 400 IEF 392.
     weights = {"SPY": 0.6, "IEF": 0.4}
-    assert plan.orders(weights, 100_000, {}, {}, PRICES) == [Order("IEF", 400), Order("SPY", 120)]
-    assert plan.orders(weights, 100_000, {}, {"SPY": 120, "IEF": 400}, PRICES) == []
+    assert plan.orders(weights, 100_000, {}, {}, PRICES) == [Order("IEF", 392), Order("SPY", 117)]
+    assert plan.orders(weights, 100_000, {}, {"IEF": 392, "SPY": 117}, PRICES) == []
+    assert plan.orders(weights, 100_000, {}, {"IEF": 392}, PRICES) == [Order("SPY", 117)]
 
 
-def test_sells_fund_buys_and_quantities_round_toward_zero():
-    # No cash: selling all 20 SPY (10,000) pays for 100 IEF at 100.
+def test_sells_come_first_and_fund_buys_and_quantities_round_toward_zero():
+    # No cash: selling all 20 SPY (10,000) pays for 98 IEF at 100, with 2% of NAV kept as cash.
     assert plan.orders({"IEF": 1.0}, 10_000, {"SPY": 20}, {}, PRICES) == [
-        Order("IEF", 100),
         Order("SPY", -20),
+        Order("IEF", 98),
     ]
     # Half of 10,200 is 10.2 SPY, so 20.8 held sells 10.6, rounded toward zero to 10.
     assert plan.orders({"SPY": 0.5}, 10_200, {"SPY": 20.8}, {}, PRICES) == [Order("SPY", -10)]
 
 
-def test_buys_never_spend_more_than_the_cash_left():
-    # NAV 10,000 = 9,950 cash + 1 SPY at 50. Selling it is under the $100 minimum, so only 9,950
-    # can buy IEF: 99 shares, not the 100 that 100% of NAV asks for.
+def test_buys_spend_the_cash_left_less_the_buffer():
+    # NAV 10,000 = 9,950 cash + 1 SPY at 50. Selling it is under the $100 minimum and 200 stays
+    # back, so 9,750 buys 97 IEF, not the 100 that 100% of NAV asks for.
     prices = {"SPY": 50.0, "IEF": 100.0}
-    assert plan.orders({"IEF": 1.0}, 10_000, {"SPY": 1}, {}, prices) == [Order("IEF", 99)]
-    # 6,000 of pending IEF buys leaves 4,000 of 10,000 cash; SPY wants 5,000 and gets 8 shares.
-    weights = {"SPY": 0.5, "IEF": 0.6}
-    assert plan.orders(weights, 10_000, {}, {"IEF": 60}, PRICES) == [Order("SPY", 8)]
+    assert plan.orders({"IEF": 1.0}, 10_000, {"SPY": 1}, {}, prices) == [Order("IEF", 97)]
+
+
+def test_a_sell_never_needs_a_pending_buy_to_fill():
+    # A run today left a 120 SPY buy pending, then the target fell to 30% (60 SPY).
+    with pytest.raises(plan.Refused):
+        plan.orders({"SPY": 0.3}, 100_000, {}, {"SPY": 120}, PRICES)  # sells 60 not yet owned
+    # Holding 100, selling 60 leaves 40 even if the pending 20 never fills.
+    assert plan.orders({"SPY": 0.3}, 100_000, {"SPY": 100}, {"SPY": 20}, PRICES) == [
+        Order("SPY", -60)
+    ]
 
 
 def test_orders_under_the_minimum_notional_are_skipped():
@@ -95,11 +106,17 @@ def test_orders_under_the_minimum_notional_are_skipped():
 def test_should_trade_on_the_fill_day_only_once_deployed(row_date, fills):
     rows = {"2026-11-25": {"SPY": 1.0}, row_date: {"SPY": 0.5}}
     target = plan.target([book(rows)])
-    deployed = {"SPY": 10}
-    assert plan.should_trade(target, deployed, {}) is fills
-    assert plan.should_trade(target, {}, {}) is True  # first deployment trades any day
-    assert plan.should_trade(target, {}, deployed) is fills  # pending orders count as deployed
+    assert plan.should_trade(target, {"SPY": 10}) is fills
+    assert plan.should_trade(target, {}) is True  # first deployment trades any day
     assert target.weights["SPY"] == (1.0 if row_date == "2026-11-30" else 0.5)
+
+
+@pytest.mark.parametrize(
+    "rows", [{"SPY": -0.2, "IEF": 0.5}, {"SPY": 0.7, "IEF": 0.4}], ids=["short", "levered"]
+)
+def test_a_blend_that_is_short_or_above_one_refuses(rows):
+    with pytest.raises(plan.Refused):
+        plan.target([book({"2026-11-25": rows})])
 
 
 def test_only_gate_2_sleeves_with_signal_lag_1_are_eligible():
@@ -152,8 +169,8 @@ REF = "strats-paper-2026-11-30"
 INSTRUMENTS = plan.instruments(
     {"SPY": {"primary_exchange": "ARCA"}, "IEF": {"primary_exchange": "NASDAQ"}}
 )
-TARGET = plan.Target(pd.Series({"SPY": 0.6, "IEF": 0.4}), True, frozenset({"SPY", "IEF"}))
-FIRST_BATCH = [("IEF", 400, REF), ("SPY", 120, REF)]  # 40% and 60% of 100,000 cash
+TARGET = plan.Target(pd.Series({"SPY": 0.6, "IEF": 0.4}), True, frozenset({"SPY", "IEF"}), FRIDAY)
+FIRST_BATCH = [("IEF", 392, REF), ("SPY", 117, REF)]  # 98% of 40% and 60% of 100,000 cash
 
 
 class FakeIB:
@@ -203,7 +220,7 @@ def trade(fake, now=MONDAY_3PM, dry_run=False, target=TARGET, instruments=INSTRU
 
 def test_a_dry_run_plans_the_batch_and_places_nothing():
     fake = FakeIB()
-    assert trade(fake, dry_run=True) == [Order("IEF", 400), Order("SPY", 120)]
+    assert trade(fake, dry_run=True) == [Order("IEF", 392), Order("SPY", 117)]
     assert fake.open == []
 
 
@@ -215,19 +232,21 @@ def test_a_real_run_places_tagged_orders_and_a_second_run_places_none():
     assert fake.open == FIRST_BATCH
 
 
-def test_a_rerun_after_a_crash_between_submits_places_only_the_rest():
+@pytest.mark.parametrize("fills_today", [True, False], ids=["fill-day", "first-deployment"])
+def test_a_rerun_after_a_crash_between_submits_places_only_the_rest(fills_today):
     fake = FakeIB(crash_after=1)
+    target = dataclasses.replace(TARGET, fills_today=fills_today)
     with pytest.raises(ConnectionError):
-        trade(fake)
+        trade(fake, target=target)
     fake.crash_after = None
-    trade(fake)
+    trade(fake, target=target)
     assert fake.open == FIRST_BATCH
 
 
 def test_off_a_fill_day_a_deployed_account_is_left_alone():
     fake = FakeIB()
     fake.held = {"SPY": 50}  # far from target, but no sleeve rebalances today
-    assert trade(fake, target=plan.Target(TARGET.weights, False, TARGET.universe)) == []
+    assert trade(fake, target=dataclasses.replace(TARGET, fills_today=False)) == []
     assert fake.open == []
 
 
@@ -257,7 +276,7 @@ def test_the_earliest_cutoff_among_the_batch_instruments_applies():
     at_1535 = MONDAY_3PM.replace(minute=35)
     with pytest.raises(plan.Refused):
         trade(FakeIB(), now=at_1535, instruments=early_ief)
-    spy_only = plan.Target(pd.Series({"SPY": 0.6}), True, frozenset({"SPY"}))
+    spy_only = dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.6}))
     fake = FakeIB()
     trade(fake, now=at_1535, instruments=early_ief, target=spy_only)  # IEF is not in this batch
     assert fake.open == [("SPY", 120, REF)]
@@ -350,5 +369,5 @@ def test_trade_command_sends_gated_sleeves_to_the_broker(tmp_path, monkeypatch, 
 
 def test_no_eligible_sleeve_never_trades_so_holdings_are_not_sold():
     target = plan.target([])
-    assert plan.should_trade(target, {"SPY": 10}, {}) is False
-    assert plan.should_trade(target, {}, {}) is False
+    assert plan.should_trade(target, {"SPY": 10}) is False
+    assert plan.should_trade(target, {}) is False

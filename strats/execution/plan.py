@@ -12,6 +12,13 @@ MIN_GATE = 2
 LIVE_LAG = 1  # weights from yesterday's close, filled at today's close
 MIN_NOTIONAL = 100.0  # smaller orders are drift noise, not rebalances
 DEFAULT_CUTOFF = time(15, 45)  # America/New_York; NYSE stops MOC entry at 15:50, Arca at 15:59
+# ponytail: orders are sized at yesterday's closes and fill at today's, so buys keep this share
+# of NAV in cash for the overnight gap. Stress case: 100,000 all in SPY rotates to 100% IEF while
+# SPY falls 8% and IEF rises 4% by the close. The sale raises 92,000 and the buy costs 104,000,
+# 13% short of the proceeds; with this buffer it costs 101,920, 11% short. A gap beyond the buffer
+# still leaves cash negative until the next rebalance, which a margin account borrows and a cash
+# account rejects at the close. Size buys from live quotes if that bites.
+CASH_BUFFER = 0.02
 
 
 class Refused(Exception):
@@ -45,6 +52,7 @@ class Target:
     weights: pd.Series  # symbol -> fraction of NAV to hold after today's close
     fills_today: bool  # some sleeve's latest weights row fills at today's close
     universe: frozenset[str]  # every symbol an eligible sleeve may hold
+    as_of: pd.Timestamp | None  # the earliest last close among the sleeves' data
 
 
 def sleeves(doc: Mapping) -> list[Sleeve]:
@@ -104,32 +112,35 @@ def target(
     """
     # ponytail: when one sleeve rebalances the whole blend resets to targets, so a non-rebalancing
     # sleeve loses its drift on those days. Keep per-sleeve books if that gap matters.
-    blended, fills, universe = pd.Series(dtype=float), False, set()
+    blended, fills, universe, ends = pd.Series(dtype=float), False, set(), []
     for share, symbols, weights, closes in books:
         universe.update(symbols)
+        ends.append(closes[-1])
         rows = weights.loc[: closes[-1]]
         if rows.empty:
             continue
         blended = blended.add(share * rows.iloc[-1].fillna(0.0), fill_value=0.0)
         fills |= bool(closes.searchsorted(rows.index[-1]) == len(closes) - 1)
-    return Target(blended, fills, frozenset(universe))
+    # ponytail: long-only and unlevered, so the cash bound in orders() is the whole margin model.
+    # Shorts need locate and borrow checks, and leverage needs buys sized from whatIf margin.
+    if (blended < 0).any() or blended.sum() > 1 + 1e-9:
+        raise Refused(f"blended weights {blended.round(4).to_dict()} are short or sum above 1")
+    return Target(blended, fills, frozenset(universe), min(ends, default=None))
 
 
-def should_trade(
-    target: Target, positions: Mapping[str, float], pending: Mapping[str, float]
-) -> bool:
+def should_trade(target: Target, positions: Mapping[str, float]) -> bool:
     """True on a sleeve's fill day, or while the account holds none of the universe.
 
-    Never true with no eligible sleeve: an empty plan must not sell what the account holds.
-    Selling a dropped portfolio is a deliberate kill-switch step, not a side effect of a run.
+    Pending orders do not count as held: a first deployment that stopped mid-batch finishes on any
+    day's rerun, and orders() nets what is already pending. Never true with no eligible sleeve: an
+    empty plan must not sell what the account holds. Selling a dropped portfolio is a deliberate
+    kill-switch step, not a side effect of a run.
     """
     if not target.universe:
         return False
     # ponytail: a missed fill day (refused, or not run) waits for the sleeve's next row, and a
     # dropped sleeve's holdings sell at the next rebalance. Add a catch-up rule if either bites.
-    return target.fills_today or not any(
-        positions.get(s, 0) or pending.get(s, 0) for s in target.universe
-    )
+    return target.fills_today or not any(positions.get(s, 0) for s in target.universe)
 
 
 def orders(
@@ -140,26 +151,32 @@ def orders(
     prices: Mapping[str, float],
     min_notional: float = MIN_NOTIONAL,
 ) -> list[Order]:
-    """Share deltas from positions plus pending orders to target_weights * nav, sorted by symbol.
+    """Signed share orders, sells first, then buys, each by symbol.
 
-    Rounds toward zero, skips orders under min_notional, and scales buys down so they spend no more
-    than the cash left after pending orders and this batch's sells.
+    The day's plan is the deltas from positions to target_weights * nav, rounded toward zero, with
+    trades under min_notional skipped and buys scaled to the cash left after the plan's sells less
+    CASH_BUFFER of nav. Positions, cash and nav hold still until the close fills, so every run in a
+    day makes the same plan and orders only what pending orders lack. Raises Refused when a sell
+    would need a pending buy to fill: shares held now, less pending sells, must cover every sell.
     """
-    held = {s: positions.get(s, 0) + pending.get(s, 0) for s in {*positions, *pending}}
-    wanted = {s for s, w in target_weights.items() if w} | {s for s, q in held.items() if q}
-    deltas = {
-        s: target_weights.get(s, 0.0) * nav / prices[s] - held.get(s, 0) for s in sorted(wanted)
-    }
 
-    def big_enough(batch: dict[str, int]) -> dict[str, int]:
-        return {s: q for s, q in batch.items() if q and abs(q) * prices[s] >= min_notional}
+    def big_enough(batch: dict[str, float]) -> dict[str, int]:
+        whole = {s: math.trunc(q) for s, q in batch.items()}
+        return {s: q for s, q in whole.items() if q and abs(q) * prices[s] >= min_notional}
 
-    sells = big_enough({s: math.trunc(d) for s, d in deltas.items() if d < 0})
-    cash = nav - sum(q * prices[s] for s, q in held.items()) - sum(
-        q * prices[s] for s, q in sells.items()
+    wanted = {s for s, w in target_weights.items() if w} | {s for s, q in positions.items() if q}
+    deltas = {s: target_weights.get(s, 0.0) * nav / prices[s] - positions.get(s, 0) for s in wanted}
+    sells = big_enough({s: d for s, d in deltas.items() if d < 0})
+    cash = (
+        nav * (1 - CASH_BUFFER)
+        - sum(q * prices[s] for s, q in positions.items())
+        - sum(q * prices[s] for s, q in sells.items())
     )
-    # ponytail: cash at yesterday's closes, fills at today's; whatIf is the margin backstop.
     buy_value = sum(d * prices[s] for s, d in deltas.items() if d > 0)
     scale = min(1.0, max(cash, 0.0) / buy_value) if buy_value else 0.0
-    buys = big_enough({s: math.trunc(d * scale) for s, d in deltas.items() if d > 0})
-    return [Order(s, q) for s, q in sorted({**sells, **buys}.items())]
+    day = {**sells, **big_enough({s: d * scale for s, d in deltas.items() if d > 0})}
+    todo = big_enough({s: day.get(s, 0) - pending.get(s, 0) for s in {*day, *pending}})
+    owned = {s: positions.get(s, 0) + min(pending.get(s, 0), 0) for s in todo}
+    if short := {s: q for s, q in todo.items() if q < 0 and owned[s] + q < 0}:
+        raise Refused(f"sells {short} need pending buys to fill; cancel those in TWS, then rerun")
+    return sorted((Order(s, q) for s, q in todo.items()), key=lambda o: (o.quantity > 0, o.symbol))
