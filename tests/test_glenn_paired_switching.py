@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 from strats.strategies import discover
-from strats.strategies.glenn_paired_switching import LOOKBACK_DAYS, weights
+from strats.strategies.glenn_paired_switching import weights
 
 
 def test_registry_discovers_it():
@@ -17,7 +17,7 @@ def test_holds_the_etf_with_the_higher_three_month_gain_at_month_ends():
     tlt = np.where(t < 130, 100 * 0.999**t, 100 * 0.999**130 * 1.004 ** (t - 130))
     w = weights(pd.DataFrame({"SPY": spy, "TLT": tlt}, index=days))
 
-    assert w.index[0] > days[LOOKBACK_DAYS - 1]  # no row until both ratios exist
+    assert w.index[0] == pd.Timestamp("2020-04-30")  # first month-end with one 3 months back
     assert w.index.to_period("M").is_unique and w.index.isin(days).all()
     assert (w.sum(axis=1) == 1).all()
     assert w.loc["2020-06-30"].to_dict() == {"SPY": 1.0, "TLT": 0.0}

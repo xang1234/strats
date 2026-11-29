@@ -19,13 +19,14 @@ Claims are Table 1, row kappa = 1 month and mu = 3 months:
 The paper reports no Sharpe ratio, so none is claimed.
 
 Choices the paper leaves open:
-- "The daily equivalent of mu" is not given in days. Three months is 63 trading days here (21
-  per month), counted back from each month's last close.
+- "Adjusted closing price mu months earlier" is read as the close at the month-end three
+  month-ends back. Table 1 pins this: it gives exactly the paper's 45 trades and 18.9% drawdown,
+  where a fixed 63-trading-day lookback gives 57 trades (the first gate 1 line in the ledger).
 - Costs: the paper includes unstated "nominal trading costs" and no slippage. We charge 5 bps per
   side, so gate 1 runs about 0.2 points of CAGR below the paper; the tolerance absorbs it.
 - Cash: the rule is always fully invested in SPY or TLT and never holds cash, so the backtest's
   0% cash and the paper's T-bill rate (it uses ^IRX only for the Ivy 5 comparison) never differ.
-- Months before both ETFs have 63 days of history emit no row, so nothing is held before then.
+- Months before both ETFs have three month-ends of history emit no row, so nothing is held.
 
 Gate 2 thresholds come from the paper's own case, set before any post-freeze run: the paper
 sells this as equity-like return with drawdown "only a third" of SPY's and never above 20% from
@@ -39,7 +40,7 @@ import pandas as pd
 
 from strats.spec import Spec
 
-LOOKBACK_DAYS = 63  # mu = 3 months at 21 trading days per month
+LOOKBACK_MONTHS = 3  # mu
 
 SPEC = Spec(
     id="glenn-paired-switching",
@@ -59,8 +60,8 @@ SPEC = Spec(
 
 def weights(prices: pd.DataFrame) -> pd.DataFrame:
     """All in TLT at a month's last close when TLT's 3-month gain beats SPY's, else all in SPY."""
-    growth = (prices / prices.shift(LOOKBACK_DAYS))[["SPY", "TLT"]]
     month_ends = prices.groupby(prices.index.to_period("M")).tail(1).index
-    growth = growth.loc[month_ends].dropna()
+    closes = prices.loc[month_ends, ["SPY", "TLT"]]
+    growth = (closes / closes.shift(LOOKBACK_MONTHS)).dropna()
     tlt = growth["TLT"] > growth["SPY"]
     return pd.DataFrame({"SPY": (~tlt).astype(float), "TLT": tlt.astype(float)})
