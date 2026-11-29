@@ -217,3 +217,29 @@ def test_a_gap_in_the_splice_base_raises_instead_of_inventing_flat_prices(monkey
     with pytest.raises(data.DataIntegrityError, match="VIXY"):
         data.load(["SVIX"], "2020-01-01", "2020-03-31", "fake", tmp_path)
     assert not (tmp_path / "fake" / "SVIX.parquet").exists()
+
+
+def test_a_symbol_with_no_history_in_range_raises_and_keeps_the_cache(monkeypatch, tmp_path):
+    late = CLEAN.loc["2020-03-02":]  # lists after the requested range ends
+    fake_source(monkeypatch, {"A": CLEAN, "B": late})
+    data.load(["A", "B"], "2020-01-01", "2020-03-31", "fake", tmp_path)  # caches both
+
+    with pytest.raises(data.DataIntegrityError, match=r"\['B'\] have no prices"):
+        data.load(["A", "B"], "2020-01-01", "2020-02-14", "fake", tmp_path)
+    assert (tmp_path / "fake" / "A.parquet").exists()
+    assert (tmp_path / "fake" / "B.parquet").exists()
+
+
+def test_yahoo_with_no_bars_in_range_is_a_data_error_not_a_crash(monkeypatch, tmp_path):
+    from yfinance.exceptions import YFPricesMissingError
+
+    class NoBars:
+        def __init__(self, symbol):
+            self.symbol = symbol
+
+        def history(self, **kwargs):
+            raise YFPricesMissingError(self.symbol, "")
+
+    monkeypatch.setattr(data.yf, "Ticker", NoBars)
+    with pytest.raises(data.DataIntegrityError, match="returned no prices"):
+        data.load(["DBC"], "2005-01-01", "2005-12-30", cache_dir=tmp_path)
