@@ -663,3 +663,22 @@ def test_a_premature_gate_2_refuses_before_the_strategy_sees_out_of_sample_data(
 
     with pytest.raises(gates.GateRefused, match="years_min"):
         gates.run_gate(load_strategy(path), 2, Prices(synthetic_prices().loc[:"2016-12-30"]))
+
+
+def test_a_gate_runs_a_packaged_strategy_with_relative_imports_and_dataclasses(repo, monkeypatch):
+    package = f"pkg_{uuid.uuid4().hex}"
+    (repo / package).mkdir()
+    (repo / package / "__init__.py").write_text("")
+    (repo / package / "helper.py").write_text("SCALE = 1.0\n")
+    source = "from __future__ import annotations\n\n" + strategy_source().replace(
+        "from strats.spec import Spec\n",
+        "from dataclasses import dataclass\n\nfrom strats.spec import Spec\n\n"
+        "from .helper import SCALE\n\n\n@dataclass\nclass Knob:\n    scale: float = SCALE\n",
+    )
+    (repo / package / "strat.py").write_text(source)
+    commit(repo, "2016-06-01")
+    monkeypatch.syspath_prepend(str(repo))
+    strategy = importlib.import_module(f"{package}.strat")
+
+    assert gates.run_gate(strategy, 1, Prices())["passed"] is True
+    assert gates.highest_valid_gate(strategy) == 1

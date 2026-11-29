@@ -13,6 +13,7 @@ import importlib.util
 import json
 import math
 import subprocess
+import sys
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -80,12 +81,22 @@ def _ledger_lines(ledger: Path) -> list[dict]:
     return [json.loads(raw) for raw in ledger.read_text().splitlines() if raw.strip()]
 
 
-def _load_exact(path: Path, source: bytes) -> ModuleType:
-    """A fresh module from exactly these bytes, so the code run is the code hashed, even when
-    an older copy of the module is cached in sys.modules."""
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    exec(compile(source, str(path), "exec"), module.__dict__)  # noqa: S102 - the hashed bytes
+def _load_exact(strategy: ModuleType, source: bytes) -> ModuleType:
+    """A fresh copy of the strategy module from exactly these bytes, so the code run is the code
+    hashed even when an older copy is cached. It keeps the module's name and package, so relative
+    imports and dataclasses work, and it replaces the cached copy in sys.modules."""
+    name, path = strategy.__name__, strategy.__file__
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
+    previous = sys.modules.get(name)
+    sys.modules[name] = module
+    try:
+        exec(compile(source, path, "exec"), module.__dict__)  # noqa: S102 - the hashed bytes
+    except BaseException:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+        raise
     return module
 
 
@@ -102,7 +113,7 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
     if dirty := _git(path, "status", "--porcelain", "-uno", "--", ":(top)", ":(top,exclude)ledger"):
         raise GateRefused(f"tracked files have uncommitted changes; commit them first:\n{dirty}")
     source = path.read_bytes()
-    strategy = _load_exact(path, source)
+    strategy = _load_exact(strategy, source)
     spec, sha = strategy.SPEC, hashlib.sha256(source).hexdigest()
     commit, frozen = _git(path, "rev-parse", "HEAD"), freeze_date(spec, path)
     ledger = ledger_path(spec, path)
@@ -160,10 +171,12 @@ def highest_valid_gate(strategy: ModuleType) -> int:
 
     0 while the strategy file is untracked or has uncommitted changes.
     """
-    spec, path = strategy.SPEC, Path(strategy.__file__)
+    path = Path(strategy.__file__)
     if _uncommitted(path):
         return 0
-    sha, frozen = spec_sha(path), freeze_date(spec, path).isoformat()
+    source = path.read_bytes()
+    spec, sha = _load_exact(strategy, source).SPEC, hashlib.sha256(source).hexdigest()
+    frozen = freeze_date(spec, path).isoformat()
     deciding: dict[int, dict] = {}
     for line in _ledger_lines(ledger_path(spec, path)):
         if line["frozen_at"] != frozen:
