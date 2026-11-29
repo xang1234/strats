@@ -4,8 +4,9 @@ The rules come from Section 3 and read closes only. An ETF goes long when its cl
 previous day's upper band, the lower of a 20-day Donchian high and a 20-day Keltner upper line.
 It exits when a close falls below its trailing stop. The stop starts at the lower band, the higher
 of a 40-day Donchian low and a 40-day Keltner lower line, and never moves down. Each long is sized
-so that its 14-day volatility contributes 1.5% / N of daily portfolio volatility, with N = 31, and
-the book is scaled down to 200% gross whenever it would exceed that. Every day is a rebalance.
+so that its 14-day volatility contributes 1.5% / N of daily portfolio volatility, with N the ETFs
+priced that day (31 from June 2018), and the book is scaled down to 200% gross whenever it would
+exceed that. Every day is a rebalance.
 """
 
 from datetime import date
@@ -80,6 +81,8 @@ def weights(prices: pd.DataFrame) -> pd.DataFrame:
         long[t] = held
 
     vol = closes.pct_change(fill_method=None).rolling(VOL_DAYS).std()
-    sized = pd.DataFrame(long, closes.index, closes.columns) * DAILY_VOL / len(UNIVERSE) / vol
+    # Before 2018 N counts only the ETFs listed by then, which tracks Table 8 over 2005-2017.
+    per_etf = DAILY_VOL / closes.notna().sum(axis=1)
+    sized = (pd.DataFrame(long, closes.index, closes.columns) / vol).mul(per_etf, axis=0)
     sized = sized.where(vol > 0, 0.0)
     return sized.mul(np.minimum(1.0, MAX_GROSS / sized.sum(axis=1)), axis=0)

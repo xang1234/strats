@@ -26,11 +26,12 @@ def alternate(a, b, days):
 def test_industry_trend_enters_on_a_breakout_sized_by_volatility_and_exits_on_the_stop():
     path = alternate(-0.005, 0.003, 80) + alternate(0.02, 0.0, 60) + [-0.05] * 10
     p = closes({"XLF": path}, industry_trend.UNIVERSE)
+    p[list(industry_trend.UNIVERSE[11:])] = np.nan  # 20 ETFs not listed yet: N = 11
 
     w = industry_trend.weights(p)["XLF"]
 
     # Last 14 returns alternate 2% and 0%: sample std 2% * sqrt(1/4 * 14/13).
-    sized = 0.015 / 31 / (0.02 * np.sqrt(0.25 * 14 / 13))
+    sized = 0.015 / 11 / (0.02 * np.sqrt(0.25 * 14 / 13))
     assert w.iloc[80] == 0  # the drift down never reaches the upper band
     assert w.iloc[140] == pytest.approx(sized)
     assert w.iloc[-1] == 0  # the fall broke the trailing stop
