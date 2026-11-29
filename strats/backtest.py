@@ -86,7 +86,10 @@ def run(
         equity[bar] = value
 
     years = (prices.index[-1] - prices.index[0]).days / 365.25
-    daily = np.divide(equity[1:], equity[:-1], out=np.ones(len(equity) - 1), where=equity[:-1] > 0)
+    # The first return is measured from the starting 1.0 of cash, so a trade on the first bar
+    # pays its cost into Sharpe as it does into CAGR and drawdown.
+    before = np.concatenate([[1.0], equity[1:-1]])
+    daily = np.divide(equity[1:], before, out=np.ones(len(equity) - 1), where=before > 0)
     daily -= 1
     mean = daily.mean()
     std = daily.std(ddof=1) if len(daily) > 1 else 0.0

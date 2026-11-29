@@ -155,10 +155,11 @@ def test_cagr_and_years_use_calendar_time():
 
 
 def test_sharpe_is_annualized_mean_over_sample_std_after_costs():
-    # All A on day 0, all B on day 2 at 10 bps: the switch trades 2.0 and costs 0.2% that day.
+    # All A on day 0 at 10 bps costs 0.1%, counted in the first return against the starting cash.
+    # All B on day 2: the switch trades 2.0 and costs 0.2% that day.
     p = prices(A=[100.0, 102.0, 99.96, 99.96, 99.96], B=[50.0, 50.0, 50.0, 51.5, 50.985])
     w = pd.DataFrame({"A": [1.0, 0.0], "B": [0.0, 1.0]}, index=p.index[[0, 2]])
-    returns = [0.02, 0.98 * (1 - 0.002) - 1, 0.03, -0.01]
+    returns = [1.02 * (1 - 0.001) - 1, 0.98 * (1 - 0.002) - 1, 0.03, -0.01]
 
     expected = statistics.mean(returns) / statistics.stdev(returns) * math.sqrt(252)
     assert run(w, p, cost_bps=10).sharpe == pytest.approx(expected)
@@ -299,3 +300,13 @@ def test_fewer_than_two_price_rows_is_rejected(rows):
     prices = pd.DataFrame({"A": [100.0] * rows}, index=days)
     with pytest.raises(ValueError, match="at least 2 rows"):
         run(pd.DataFrame({"A": [1.0]}, index=days[:1]), prices, 0.0)
+
+
+def test_a_first_bar_trade_cost_lowers_sharpe():
+    """Flat prices: the only return is the entry cost, so Sharpe is negative, not zero."""
+    days = pd.bdate_range("2020-01-01", periods=5)
+    prices = pd.DataFrame({"A": [100.0] * 5, "B": [100.0, 100.0, 100.0, 100.0, 101.0]}, index=days)
+    weights = pd.DataFrame({"A": [1.0], "B": [0.0]}, index=days[:1])
+    result = run(weights, prices, cost_bps=10.0)
+    assert result.cagr < 0
+    assert result.sharpe < 0
