@@ -1,14 +1,19 @@
-"""`strats gate <id> --gate N` and `strats status`.
+"""`strats gate <id> --gate N`, `strats status` and `strats trade --portfolio <name>`.
 
-Exit codes: 0 pass, 1 the gate ran and failed, 2 refused and wrote nothing (unknown id,
+Gate exit codes: 0 pass, 1 the gate ran and failed, 2 refused and wrote nothing (unknown id,
 uncommitted changes, too little data, or gate 2 already ran for this freeze date).
+Trade exit codes: 0 traded or nothing to do, 1 error, 2 refused with no order placed.
 """
 
 import argparse
 import json
 import sys
+import tomllib
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from strats import gates
+from strats.execution import ibkr, plan
 from strats.strategies import discover
 
 
@@ -19,9 +24,14 @@ def main(argv: list[str] | None = None) -> int:
     gate.add_argument("id")
     gate.add_argument("--gate", type=int, choices=gates.GATES, required=True)
     commands.add_parser("status", help="print each strategy's highest valid gate")
+    trade = commands.add_parser("trade", help="place today's market-on-close orders on IBKR")
+    trade.add_argument("--portfolio", required=True, help="name of a portfolios/<name>.toml file")
+    trade.add_argument("--dry-run", action="store_true", help="make every check, place nothing")
     args = parser.parse_args(argv)
 
     registry = discover()
+    if args.command == "trade":
+        return _trade(args.portfolio, args.dry_run, registry)
     try:
         if args.command == "status":
             for strategy_id, strategy in sorted(registry.items()):
@@ -36,3 +46,41 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(json.dumps(line, indent=2))
     return 0 if line["passed"] else 1
+
+
+def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
+    from strats import data  # deferred like gates: only trade and gate need the data vendor
+
+    try:
+        sleeves = plan.sleeves(_toml(Path("portfolios") / f"{portfolio}.toml"))
+        instruments = plan.instruments(_toml(Path("instruments.toml")))
+        kept, skipped = plan.eligible(sleeves, registry, gates.highest_valid_gate)
+        for sleeve_id, why in skipped.items():
+            print(f"{sleeve_id}: not traded: {why}")
+        books = []
+        for sleeve, strategy in kept:
+            universe = strategy.SPEC.universe
+            if missing := sorted(set(universe) - set(instruments)):
+                raise plan.Refused(f"{sleeve.id} trades {missing}, which instruments.toml lacks")
+            prices = data.load(universe, None, None)  # the same call gate 2 makes
+            books.append((sleeve.share, universe, strategy.weights(prices), prices.index))
+        target = plan.target(books)
+        now = datetime.now(ibkr.NEW_YORK)
+        closes = data.load(tuple(instruments), now.date() - timedelta(days=30), None)
+        broker = ibkr.IBKR()
+        try:
+            ibkr.run(broker, portfolio, target, instruments, closes.iloc[-1], now, dry_run)
+        finally:
+            broker.disconnect()
+    except (plan.Refused, data.DataIntegrityError) as refused:
+        print(f"strats: refused: {refused}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _toml(path: Path) -> dict:
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as bad:
+        raise plan.Refused(f"cannot read {path}: {bad}") from bad
