@@ -309,7 +309,7 @@ def test_gate_2_refuses_without_two_price_rows_after_the_freeze(repo):
         gates.run_gate(load_strategy(path), 2, Prices(synthetic_prices().loc[:D1]))
 
 
-def test_gate_2_runs_once_per_spec_sha(repo):
+def test_gate_2_runs_once_per_freeze_date(repo):
     path = write(repo)
     commit(repo, "2016-06-01")
     gates.run_gate(load_strategy(path), 2, Prices())
@@ -386,12 +386,14 @@ def test_gate_refuses_other_tracked_changes_but_not_ledger_or_untracked_files(re
     commit(repo, "2016-06-02")  # the ledger is now tracked
 
     (repo / "scratch.txt").write_text("untracked\n")
-    assert gates.run_gate(strategy, 1, Prices())["passed"] is True  # ledger now modified
+    assert gates.run_gate(strategy, 1, Prices())["passed"] is True
+    assert "ledger" in git(repo, "status", "--porcelain")  # the tracked ledger is now modified
+    assert gates.run_gate(strategy, 1, Prices())["passed"] is True
 
     (repo / "overlay.py").write_text("SCALE = 2\n")
     with pytest.raises(gates.GateRefused):
         gates.run_gate(strategy, 1, Prices())
-    assert len(ledger_lines(repo)) == 2
+    assert len(ledger_lines(repo)) == 3
 
 
 def test_non_finite_metrics_refuse_and_write_nothing(repo, monkeypatch):
@@ -565,6 +567,8 @@ def test_a_valid_spec_constructs():
         {"universe": ("SPY", "SPY")},
         {"rebalance": "15min"},
         {"signal_lag": -1},
+        {"signal_lag": True},
+        {"cost_bps": True},
         {"claims": {"alpha": 0.1}, "tolerance": {"alpha": 0.1}},
         {"claims": {"sharpe": NAN, "max_dd": -0.117}},
         {"tolerance": {"sharpe": 0.1}},
@@ -614,3 +618,48 @@ def test_oos_thresholds_read_min_as_at_least_and_max_as_at_most():
     assert not spec.passes_oos({"max_dd": -0.30, "turnover": 1.0, "years": 3})
     assert not spec.passes_oos({"max_dd": -0.20, "turnover": 2.5, "years": 3})
     assert not spec.passes_oos({"max_dd": -0.20, "turnover": 2.0, "years": 2.9})
+
+
+def test_an_edit_that_keeps_the_freeze_date_cannot_rerun_gate_2(repo):
+    """A published paper's freeze date ignores git, so a comment edit must not buy a second try."""
+    path = write(repo, published="date(2016, 6, 1)", oos_pass={"cagr_min": 0.5})
+    commit(repo, "2016-06-01")
+    assert gates.run_gate(load_strategy(path), 2, Prices())["passed"] is False
+
+    write(repo, published="date(2016, 6, 1)", oos_pass={"cagr_min": 0.01})
+    commit(repo, "2017-01-03")
+    strategy = load_strategy(path)
+    with pytest.raises(gates.GateRefused, match="once per freeze date"):
+        gates.run_gate(strategy, 2, Prices())
+    gates.run_gate(strategy, 1, Prices())
+    assert gates.highest_valid_gate(strategy) == 1
+
+
+def test_a_gate_runs_the_committed_bytes_not_a_stale_imported_module(repo):
+    path = write(repo, oos_pass={"cagr_min": 0.05})
+    commit(repo, "2016-06-01")
+    stale = load_strategy(path)  # imported before the edit, as in a long-lived notebook
+    write(repo, oos_pass={"cagr_min": 9.0})
+    commit(repo, "2016-06-02")
+
+    line = gates.run_gate(stale, 2, Prices())
+    assert line["passed"] is False
+    assert line["spec_sha"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_an_untracked_strategy_refuses_when_git_hides_untracked_files(repo):
+    git(repo, "config", "status.showUntrackedFiles", "no")
+    commit(repo, "2016-06-01")
+    path = write(repo, published="date(2016, 6, 1)")
+
+    with pytest.raises(gates.GateRefused, match="untracked"):
+        gates.run_gate(load_strategy(path), 1, Prices())
+
+
+def test_a_premature_gate_2_refuses_before_the_strategy_sees_out_of_sample_data(repo):
+    raising = "    if prices.index[-1] > pd.Timestamp('2016-06-01'):\n        raise RuntimeError('peeked')\n" + ALL_IN
+    path = write(repo, oos_pass={"cagr_min": 0.05, "years_min": 1}, weights=raising)
+    commit(repo, "2016-06-01")
+
+    with pytest.raises(gates.GateRefused, match="years_min"):
+        gates.run_gate(load_strategy(path), 2, Prices(synthetic_prices().loc[:"2016-12-30"]))

@@ -2,12 +2,14 @@
 
 Gate 1 reproduces every claim within tolerance on the in-sample window with the paper's timing
 (signal_lag 0), and its latest line decides. Gate 2 meets every oos_pass threshold on data strictly
-after the freeze date with the spec's signal_lag. It runs once per spec_sha, so its first line
-decides. A line counts only while its spec_sha matches the strategy file and its frozen_at matches
-the current freeze date, so any edit to the file voids its gates.
+after the freeze date with the spec's signal_lag. It runs once per freeze date, so its first line
+for that date decides, and an edit that keeps the freeze date (any edit to a published paper)
+cannot buy a second try. A line counts only while its spec_sha matches the strategy file and its
+frozen_at matches the current freeze date, so any edit to the file voids its gates.
 """
 
 import hashlib
+import importlib.util
 import json
 import math
 import subprocess
@@ -22,7 +24,7 @@ from strats import backtest
 from strats.spec import Spec
 
 GATES = (1, 2)
-ONE_SHOT = (2,)  # gates whose first ledger line per spec_sha decides, and which never rerun
+ONE_SHOT = (2,)  # gates whose first ledger line per freeze date decides, and which never rerun
 
 # load(symbols, start, end) -> daily closes, dates x symbols. None means unbounded.
 Loader = Callable[[tuple[str, ...], date | None, date | None], pd.DataFrame]
@@ -47,7 +49,8 @@ def _git(path: Path, *args: str) -> str:
 
 def _uncommitted(path: Path) -> bool:
     """True while the strategy file is untracked, ignored, or differs from HEAD."""
-    return bool(_git(path, "status", "--porcelain", "--ignored", "--", path.name))
+    status = ("status", "--porcelain", "--ignored", "--untracked-files=all", "--", path.name)
+    return bool(_git(path, *status))
 
 
 def freeze_date(spec: Spec, path: Path) -> date:
@@ -77,24 +80,40 @@ def _ledger_lines(ledger: Path) -> list[dict]:
     return [json.loads(raw) for raw in ledger.read_text().splitlines() if raw.strip()]
 
 
+def _load_exact(path: Path, source: bytes) -> ModuleType:
+    """A fresh module from exactly these bytes, so the code run is the code hashed, even when
+    an older copy of the module is cached in sys.modules."""
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(source, str(path), "exec"), module.__dict__)  # noqa: S102 - the hashed bytes
+    return module
+
+
 def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dict:
     """Run one gate, append its ledger line, and return the line."""
     if gate not in GATES:
         raise ValueError(f"gate must be one of {GATES}, got {gate}")
     if load is None:
         from strats.data import load  # deferred so callers that inject prices never need it
-    spec, path = strategy.SPEC, Path(strategy.__file__)
+    path = Path(strategy.__file__)
     if _uncommitted(path):
         raise GateRefused(f"{path.name} is untracked or has uncommitted changes; commit it first")
     # The result must be reproducible from the recorded commit; only the ledger may differ.
     if dirty := _git(path, "status", "--porcelain", "-uno", "--", ":(top)", ":(top,exclude)ledger"):
         raise GateRefused(f"tracked files have uncommitted changes; commit them first:\n{dirty}")
-    sha, commit, frozen = spec_sha(path), _git(path, "rev-parse", "HEAD"), freeze_date(spec, path)
+    source = path.read_bytes()
+    strategy = _load_exact(path, source)
+    spec, sha = strategy.SPEC, hashlib.sha256(source).hexdigest()
+    commit, frozen = _git(path, "rev-parse", "HEAD"), freeze_date(spec, path)
     ledger = ledger_path(spec, path)
     if gate in ONE_SHOT and any(
-        line["gate"] == gate and line["spec_sha"] == sha for line in _ledger_lines(ledger)
+        line["gate"] == gate and line["frozen_at"] == frozen.isoformat()
+        for line in _ledger_lines(ledger)
     ):
-        raise GateRefused(f"gate {gate} already ran at this spec_sha; it runs once per spec")
+        raise GateRefused(
+            f"gate {gate} already ran for {spec.id} frozen at {frozen}; it runs once per freeze "
+            "date, so a changed hypothesis needs a new id or a later freeze"
+        )
 
     if gate == 1:
         start, end = spec.in_sample
@@ -105,17 +124,19 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
         window, lag = prices.loc[prices.index > pd.Timestamp(frozen)], spec.signal_lag
     if len(window) < 2:
         raise GateRefused(f"gate {gate} has {len(window)} price rows in its window; it needs 2")
+    years = (window.index[-1] - window.index[0]).days / 365.25
+    if gate == 2 and years < spec.oos_pass["years_min"]:
+        # Checked before weights() runs, so a premature run never touches out-of-sample data.
+        raise GateRefused(
+            f"gate 2 has {years:.2f} years after {frozen}, below years_min "
+            f"{spec.oos_pass['years_min']}; wait for more data"
+        )
 
     try:
         result = backtest.run(strategy.weights(prices), window, spec.cost_bps, lag)
     except ValueError as invalid:
         raise GateRefused(f"backtest rejected {spec.id}: {invalid}") from invalid
     metrics = {m: float(getattr(result, m)) for m in backtest.METRICS}
-    if gate == 2 and result.years < spec.oos_pass["years_min"]:
-        raise GateRefused(
-            f"gate 2 has {result.years:.2f} years after {frozen}, below years_min "
-            f"{spec.oos_pass['years_min']}; wait for more data"
-        )
     if not all(math.isfinite(v) for v in metrics.values()):
         raise GateRefused(f"non-finite metrics {metrics}")
     passed = spec.reproduces_claims(metrics) if gate == 1 else spec.passes_oos(metrics)
@@ -145,13 +166,13 @@ def highest_valid_gate(strategy: ModuleType) -> int:
     sha, frozen = spec_sha(path), freeze_date(spec, path).isoformat()
     deciding: dict[int, dict] = {}
     for line in _ledger_lines(ledger_path(spec, path)):
-        if line["spec_sha"] != sha:
+        if line["frozen_at"] != frozen:
             continue
         if line["gate"] in ONE_SHOT:
-            deciding.setdefault(line["gate"], line)  # the first line decides
-        else:
-            deciding[line["gate"]] = line  # the latest line decides
+            deciding.setdefault(line["gate"], line)  # the first line for this freeze decides
+        elif line["spec_sha"] == sha:
+            deciding[line["gate"]] = line  # the latest line at this spec_sha decides
     n = 0
-    while (line := deciding.get(n + 1)) and line["passed"] and line["frozen_at"] == frozen:
+    while (line := deciding.get(n + 1)) and line["passed"] and line["spec_sha"] == sha:
         n += 1
     return n
