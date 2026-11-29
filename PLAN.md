@@ -15,7 +15,7 @@ Keep:
 - Clean-room code (Concretum terms ban republishing).
 
 Change:
-1. **Volatility targeting (#2) and tranching (#4) are transforms, not strategies.** Each one takes weights and returns weights. They live in `overlays.py`. A paper that tests an overlay is a module that applies it to a base, such as `vol_target(buy_and_hold("SPY"))`.
+1. **Volatility targeting (#2) is a transform, not a strategy.** It takes weights and returns weights, and lives in `overlays.py`. Tranching (#4) looked like one but is not: under a signal lag it needs one book per copy (see PR 5). A paper that tests an overlay is a module that applies it to a base, such as `vol_target(buy_and_hold("SPY"))`.
 2. **A combination is a new hypothesis.** GTAA with vol targeting was not in either paper. It gets its own spec, its own freeze date, and its own out-of-sample gate. This rule keeps the contract to one function and stops stacking untested combinations.
 3. **"Post-publication" must generalise to "post-freeze".** For our own research there is no publication date. The spec records the date its rules were frozen, and that date comes from the git commit that froze it, not from a typed field anyone can edit. Concretum, Alpha Architect, SSRN and in-house ideas then share one gate.
 4. **The gates must be enforced by code, not by discipline.** The gate runner refuses to run on a spec with uncommitted changes, and records the spec's hash beside the result. Editing a spec after a gate voids that gate. The executor refuses to trade a sleeve whose gate does not allow the account it is pointed at.
@@ -134,9 +134,10 @@ Graph: 1 and 2 are independent after 0. 3 waits for 2. After 3, PRs 4, 5, 6, 9 a
 
 - [ ] Depends on: PR 3.
 - [ ] Files: `strats/overlays.py`, `strats/strategies/vol_target_spy.py`, `strats/strategies/industry_trend.py`, ledger files.
-- [ ] Change: `vol_target(weights, prices, target, lookback, max_lev)` and `tranche(weights_fn, n)` as weight-to-weight functions. Two paper modules that use them, each with its own spec.
+- [ ] Change: `vol_target(weights, prices, target, lookback, max_lev)` as a weight-to-weight function. Two paper modules, each with its own spec.
+- [ ] Tranching was built as `tranche(weights_fn, n)` and removed. A weights transform cannot tranche under a signal lag: the same `weights()` runs at lag 0 in gate 1 and lag 1 in gate 2, and a portfolio-level fill resets the copies that did not rebalance (measured turnover +19% at lag 1, +36% at lag 2). On the monthly equal-weight test it did not lower average turnover either (ratio 1.00 at lag 0). Tranching needs one book per copy in `backtest.run` and in the executor; add both when a paper needs it.
 - [ ] Result: #2 and #10 run through gates 1 and 2. #4 tranching is tested as an overlay on GTAA in a separate `own-` spec, since that pairing is new.
-- [ ] Unit: `vol_target` on a series with constant realised vol returns constant leverage of `target / vol`, capped at `max_lev`. `tranche(fn, 1)` equals `fn`. `tranche(fn, n)` turnover is lower than `fn`'s on a random walk.
+- [ ] Unit: `vol_target` on a series with constant realised vol returns constant leverage of `target / vol`, capped at `max_lev`.
 - [ ] Live: gates 1 and 2 for both specs.
 - [ ] Perf: n/a.
 
