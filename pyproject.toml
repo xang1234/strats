@@ -3,7 +3,12 @@ name = "strats"
 version = "0.1.0"
 description = "Paper and in-house strategies, gated, traded on IBKR"
 requires-python = ">=3.12"
-dependencies = ["pandas>=2.2", "numpy>=2.0", "pyarrow>=17"]
+dependencies = [
+    "pandas>=2.2",
+    "numpy>=2.0",
+    "pyarrow>=17",
+    "yfinance>=1.8.0",
+]
 
 [project.optional-dependencies]
 ibkr = ["ib_async>=2.0"]
