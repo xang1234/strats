@@ -38,6 +38,8 @@ def run(
     for name, frame in (("weights", weights), ("prices", prices)):
         if not (frame.index.is_unique and frame.index.is_monotonic_increasing):
             raise ValueError(f"{name} index must be unique and increasing")
+    if len(prices.index) < 2:
+        raise ValueError(f"prices need at least 2 rows, got {len(prices.index)}")
     if signal_lag < 0:
         raise ValueError(f"signal_lag must be >= 0, got {signal_lag}")
     unknown = weights.columns.difference(prices.columns)
@@ -88,9 +90,9 @@ def run(
     daily -= 1
     mean = daily.mean()
     std = daily.std(ddof=1) if len(daily) > 1 else 0.0
-    # ponytail: std within float noise of 0 counts as no variance, so a constant return
+    # ponytail: std within float noise of 0 (relative to the mean, or to 1 near a zero mean) counts as no variance, so a constant return
     # series reads 0.0 instead of a ratio of rounding errors.
-    has_variance = std > 1e-12 * abs(mean)
+    has_variance = std > 1e-12 * max(1.0, abs(mean))
     return Result(
         equity=pd.Series(equity, index=prices.index),
         cagr=equity[-1] ** (1 / years) - 1 if equity[-1] > 0 else -1.0,

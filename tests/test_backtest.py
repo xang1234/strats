@@ -17,9 +17,6 @@ def prices(dates=None, **series):
     return pd.DataFrame(series, index=index)
 
 
-def daily_returns(result):
-    return (result.equity / result.equity.shift() - 1).iloc[1:]
-
 
 def test_all_in_one_symbol_equals_its_total_return():
     p = prices(SPY=[100.0, 110.0, 99.0, 108.9])
@@ -285,3 +282,20 @@ def test_equity_matches_an_independent_drift_loop_on_random_data():
         expected.append(value)
 
     assert run(w, p, cost_bps=5).equity.tolist() == pytest.approx(expected, rel=1e-12)
+
+
+def test_a_hedge_that_nets_to_zero_reads_sharpe_zero_not_float_noise():
+    days = pd.bdate_range("2020-01-01", periods=252)
+    rng = np.random.default_rng(0)
+    a = 100 * np.cumprod(1 + rng.normal(0, 0.01, len(days)))
+    prices = pd.DataFrame({"A": a, "B": np.pi * a}, index=days)
+    weights = pd.DataFrame({"A": [1.0], "B": [-1.0]}, index=days[:1])
+    assert run(weights, prices, cost_bps=0.0).sharpe == 0.0
+
+
+@pytest.mark.parametrize("rows", [0, 1])
+def test_fewer_than_two_price_rows_is_rejected(rows):
+    days = pd.bdate_range("2020-01-01", periods=rows)
+    prices = pd.DataFrame({"A": [100.0] * rows}, index=days)
+    with pytest.raises(ValueError, match="at least 2 rows"):
+        run(pd.DataFrame({"A": [1.0]}, index=days[:1]), prices, 0.0)
