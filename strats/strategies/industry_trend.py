@@ -24,9 +24,7 @@ UNIVERSE = (  # Table 6
 DAILY_VOL = 0.015  # portfolio target, split equally across the ETFs
 VOL_DAYS = 14
 MAX_GROSS = 2.0
-ATR_PER_MOVE = (
-    1.4  # the paper's close-only Keltner width: ATR is about 1.4x the mean |close change|
-)
+ATR_PER_MOVE = 1.4  # the paper's close-only Keltner width: ATR ~ 1.4x mean |close change|
 
 SPEC = Spec(
     id="zarattini-industry-trend",
