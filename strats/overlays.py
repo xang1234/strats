@@ -75,13 +75,18 @@ def tranche(weights_fn: Weights, n: int) -> Weights:
         closes = prices.ffill().to_numpy(dtype=float)
         value, held = np.full(n, 1 / n), np.zeros((n, len(prices.columns)))
         bars, combined = sorted(set().union(*targets)), []
-        for previous, bar in zip([None, *bars], bars):
-            if previous is not None:
-                growth = np.nan_to_num(closes[bar] / closes[previous], nan=1.0)
+        rebalances = set(bars)
+        # Step through every close, not just rebalance bars, so a copy wiped out between its rows
+        # stays out even if prices recover before the next row.
+        for bar in range(bars[0], bars[-1] + 1) if bars else ():
+            if bar > bars[0]:
+                growth = np.nan_to_num(closes[bar] / closes[bar - 1], nan=1.0)
                 value += (held * (growth - 1)).sum(axis=1)
                 held *= growth
                 wiped = value <= 0
                 value[wiped], held[wiped] = 0.0, 0.0
+            if bar not in rebalances:
+                continue
             for k, target in enumerate(targets):
                 if bar in target:
                     held[k] = target[bar] * value[k]

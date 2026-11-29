@@ -146,3 +146,23 @@ def test_a_wiped_out_levered_copy_stays_in_cash():
 
     weights = tranche(levered, 2)(p)
     assert (weights["A"] <= 2.0 + 1e-12).all() and (weights["A"] >= 0).all()
+
+
+def test_a_copy_wiped_out_between_its_rows_stays_out_after_prices_recover():
+    days = pd.bdate_range("2020-01-01", "2020-03-31")
+    a = pd.Series(100.0, index=days)
+    a[(days >= "2020-02-10") & (days < "2020-02-14")] = 40.0  # -60% then back to 100
+    p = pd.DataFrame({"A": a})
+
+    def two_then_one(prices):
+        month_ends = prices.groupby(prices.index.to_period("M")).tail(1).index
+        return pd.DataFrame(
+            [[2.0 if d < pd.Timestamp("2020-02-01") else 1.0] for d in month_ends],
+            index=month_ends,
+            columns=["A"],
+        )
+
+    weights = tranche(two_then_one, 2)(p)["A"]
+    # Copy 0 held 2x through the dip and is wiped out. On 2020-02-28 it would rebalance to 1x if
+    # it were still alive (combined 1.5); wiped out, only copy 1's 2x from 2020-02-14 remains.
+    assert weights.loc["2020-02-28"] == pytest.approx(2.0)
