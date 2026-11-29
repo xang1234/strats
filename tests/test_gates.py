@@ -48,7 +48,7 @@ def strategy_source(id="dummy", published="None", claims=None, tolerance=None, o
         published=published,
         claims=claims or {"cagr": 0.30},
         tolerance=tolerance or {"cagr": 1e-6},
-        oos_pass=oos_pass or {"cagr_min": 0.05},
+        oos_pass={"years_min": 0.001, **(oos_pass or {"cagr_min": 0.05})},
     )
 
 
@@ -338,6 +338,8 @@ def test_a_valid_spec_constructs():
         {"tolerance": {"sharpe": 0.1}},
         {"oos_pass": {}},
         {"oos_pass": {"sharpe_above": 0.3}},
+        {"oos_pass": {"sharpe_min": 0.3}},
+        {"oos_pass": {"sharpe_min": 0.3, "years_min": 0}},
         {"cost_bps": -1},
     ],
 )
@@ -347,8 +349,10 @@ def test_an_invalid_spec_is_rejected_at_construction(change):
 
 
 def test_oos_thresholds_read_min_as_at_least_and_max_as_at_most():
-    spec = Spec(**{**VALID, "oos_pass": {"max_dd_min": -0.25, "turnover_max": 2.0}})
+    rules = {"max_dd_min": -0.25, "turnover_max": 2.0, "years_min": 3}
+    spec = Spec(**{**VALID, "oos_pass": rules})
 
-    assert spec.passes_oos({"max_dd": -0.20, "turnover": 2.0})
-    assert not spec.passes_oos({"max_dd": -0.30, "turnover": 1.0})
-    assert not spec.passes_oos({"max_dd": -0.20, "turnover": 2.5})
+    assert spec.passes_oos({"max_dd": -0.20, "turnover": 2.0, "years": 3})
+    assert not spec.passes_oos({"max_dd": -0.30, "turnover": 1.0, "years": 3})
+    assert not spec.passes_oos({"max_dd": -0.20, "turnover": 2.5, "years": 3})
+    assert not spec.passes_oos({"max_dd": -0.20, "turnover": 2.0, "years": 2.9})

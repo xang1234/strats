@@ -90,6 +90,10 @@ class Spec:
         for key in self.oos_pass:
             _oos_rule(key)
         require(
+            _is_number(self.oos_pass.get("years_min")) and self.oos_pass["years_min"] > 0,
+            "oos_pass needs years_min > 0, or gate 2 can pass on a few weeks of data",
+        )
+        require(
             all(_is_number(v) for v in self.oos_pass.values()),
             "oos_pass thresholds must be numbers",
         )

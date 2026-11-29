@@ -24,7 +24,7 @@ Exit codes are 0 for a pass, 1 when the gate ran and failed, and 2 when it refus
 | `turnover` | sum of absolute weight changes per year, buys and sells both counted |
 | `years` | calendar length of the scored window |
 
-An `oos_pass` key is `<metric>_min` (at least) or `<metric>_max` (at most). Use `max_dd_min: -0.25` for "drawdown no worse than 25%". Always set `years_min`, or gate 2 can pass on a few weeks of data.
+An `oos_pass` key is `<metric>_min` (at least) or `<metric>_max` (at most). Use `max_dd_min: -0.25` for "drawdown no worse than 25%". `years_min` is required, so gate 2 cannot pass on a few weeks of data.
 
 ## The freeze date
 
