@@ -150,12 +150,13 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
         start, end = spec.in_sample
         prices = load(spec.universe, None, end)
         window, lag = prices.loc[pd.Timestamp(start) : pd.Timestamp(end)], 0
-        _require_coverage(window, spec)
     else:
         prices = load(spec.universe, None, None)
         window, lag = prices.loc[prices.index > pd.Timestamp(frozen)], spec.signal_lag
     if len(window) < 2:
         raise GateRefused(f"gate {gate} has {len(window)} price rows in its window; it needs 2")
+    if gate == 1:
+        _require_coverage(window, spec)
     years = (window.index[-1] - window.index[0]).days / 365.25
     if gate == 2 and years < spec.oos_pass["years_min"]:
         # Checked before weights() runs, so a premature run never touches out-of-sample data.
