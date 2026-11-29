@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -193,11 +195,25 @@ SVIX_DAILY_TRACKING_ERROR = 0.0075  # measured std 0.0051 over 2022-03-30..2026-
 def test_synthetic_svix_tracks_real_svix(tmp_path):
     """-1x VIXY against real SVIX on Yahoo, and the splice into real SVIX has no jump."""
     try:
-        prices = data.load(["SVIX", "VIXY"], "2022-01-01", None, cache_dir=tmp_path)
-    except (OSError, YFException) as unreachable:  # Yahoo rate limits CI runners at times
+        prices = data.load(["SVIX", "VIXY"], "2022-01-01", "2026-11-27", cache_dir=tmp_path)
+    except (OSError, json.JSONDecodeError, YFException) as unreachable:  # incl. HTML 502 pages
         pytest.skip(f"Yahoo unavailable: {unreachable}")
     returns = prices.pct_change()
     listed = pd.Timestamp("2022-03-30")
     synthetic, real = -returns["VIXY"].loc[listed:], returns["SVIX"].loc[listed:]
     assert (synthetic - real).iloc[1:].std() < SVIX_DAILY_TRACKING_ERROR
     assert returns.loc[listed, "SVIX"] == pytest.approx(-returns.loc[listed, "VIXY"])
+
+
+def test_a_gap_in_the_splice_base_raises_instead_of_inventing_flat_prices(monkeypatch, tmp_path):
+    days = pd.bdate_range("2020-01-01", "2020-03-31")
+    base = pd.Series(100 * 1.001 ** np.arange(len(days)), index=days)
+    real = pd.Series(50.0, index=days[days >= "2020-03-02"])
+    sources = {"VIXY": base.where(base.index != "2020-02-14"), "SVIX": real}
+    monkeypatch.setitem(
+        data.SOURCES, "fake", lambda s, a, b: sources[s].loc[pd.Timestamp(a) : pd.Timestamp(b)]
+    )
+    monkeypatch.setattr(data, "_today", lambda: pd.Timestamp("2020-04-01"))
+    with pytest.raises(data.DataIntegrityError, match="VIXY"):
+        data.load(["SVIX"], "2020-01-01", "2020-03-31", "fake", tmp_path)
+    assert not (tmp_path / "fake" / "SVIX.parquet").exists()

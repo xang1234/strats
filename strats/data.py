@@ -130,7 +130,11 @@ def _fetch(source: str, symbol: str, start: date, end: date) -> pd.Series:
     if real.empty:
         return real
     first = real.index[0]
-    chain = (1 + beta * fetch(base, start, first.date()).pct_change()).fillna(1.0).cumprod()
+    base_close = fetch(base, start, first.date())
+    _check(base_close.to_frame(base))  # a gap or NaN in the base must not become flat prices
+    growth = 1 + beta * base_close.pct_change()
+    growth.iloc[0] = 1.0  # only the first bar has no return
+    chain = growth.cumprod()
     if first not in chain.index:
         raise DataIntegrityError(f"{base} has no close on {first:%F} to splice {symbol} onto")
     synthetic = real.iloc[0] * chain / chain[first]

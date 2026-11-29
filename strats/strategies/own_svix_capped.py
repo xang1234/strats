@@ -46,10 +46,10 @@ def weights(prices: pd.DataFrame) -> pd.DataFrame:
     svix = prices["SVIX"]
     short_vol = (prices["^VIX"] < prices["^VIX3M"]) & svix.notna()
     growth = (svix / svix.shift()).fillna(1.0)
-    rows, held = {}, 0.0
+    rows, held, last = {}, 0.0, 0.0
     for day, short, g in zip(prices.index, short_vol, growth):
         held = held * g / (1 + held * (g - 1))  # SVIX grows by g, cash stays put
         target = CAP if short else 0.0
-        if abs(held - target) > BAND:
-            rows[day], held = target, target
-    return pd.Series(rows, dtype=float).to_frame("SVIX")
+        if target != last or abs(held - target) > BAND:  # every flip, and drift past the band
+            rows[day], held, last = target, target, target
+    return pd.Series(rows, index=pd.DatetimeIndex(list(rows)), dtype=float).to_frame("SVIX")
