@@ -5,6 +5,11 @@ ib_async is the optional `ibkr` extra, so it is imported when IBKR() connects, n
 strats assumes it is the only writer to the paper account: one TWS, client ID 1, and no manual
 orders during a run. The open-orders request is a snapshot, so an order that another session or a
 person places between that read and place() can be duplicated.
+
+Order status is only as fresh as ib_async's cache. TWS does not promise an orderStatus callback for
+every change, and ib_async 2.1.0 keeps a known trade's cached status when an openOrder snapshot
+alone reports it PendingCancel, so a sell being cancelled can still read as funding a buy. Such a
+buy, like one whose sell is cancelled at the auction, leaves cash short until the next run replans.
 """
 
 import math
@@ -283,11 +288,15 @@ class IBKR:
         if [v.currency for v in cash] != ["USD"]:
             raise Refused(f"TotalCashValue is in {[v.currency for v in cash]}, not one USD value")
         # TotalCashValue sums every currency's cash in the base currency; only USD buys the ETFs.
-        usd = [v for v in self.ib.accountValues(self._account) if v.tag == "CashBalance"]
-        usd = [v for v in usd if v.currency == "USD"]
+        # New TWS logins prefix the tag with $LEDGER.
+        account = self.ib.accountValues(self._account)
+        if any(v.tag == "AccountReady" and v.value.lower() != "true" for v in account):
+            raise Refused("TWS reports the account is resetting, so its values can be stale")
+        tags = {"CashBalance", "$LEDGER-CashBalance"}
+        usd = {v.value for v in account if v.tag in tags and v.currency == "USD"}
         if len(usd) != 1:
-            raise Refused(f"want one USD CashBalance, got {len(usd)}")
-        return min(float(cash[0].value), float(usd[0].value))
+            raise Refused(f"want one USD CashBalance, got {sorted(usd)}")
+        return min(float(cash[0].value), float(usd.pop()))
 
     def positions(self, instruments: Mapping[str, Instrument]) -> dict[str, float]:
         """Shares held per instrument. A contract that is not one an instrument names keys by its
