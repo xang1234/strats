@@ -1186,3 +1186,26 @@ def test_cash_from_an_account_that_is_resetting_refuses(tws):
     tws.values = [cash_balance("100000"), ready]
     with pytest.raises(plan.Refused):
         ibkr.IBKR().cash()
+
+
+def test_a_daily_rebalance_leaves_a_monthly_sleeve_to_drift():
+    # The monthly sleeve's 60% SPY row is from 11-25, filled then; the daily sleeve has a new row.
+    monthly = book({"2026-11-25": {"SPY": 1.0}}, 0.6, universe=("SPY",))
+    daily = book({"2026-11-25": {"IEF": 1.0}, "2026-11-27": {"IEF": 0.5}}, 0.4, universe=("IEF",))
+    target = plan.target([monthly, daily])
+    assert target.fills_today and target.idle == (frozenset({"SPY"}),)
+    # SPY rose to 66% of NAV since its fill. Only IEF trades: 400 held, 200 wanted.
+    held = {"SPY": 132, "IEF": 400}  # 66,000 + 40,000 = 106,000 NAV with no cash
+    weights = plan.hold(target, held, PRICES, 106_000)
+    assert weights["SPY"] == pytest.approx(66_000 / 106_000)
+    assert plan.orders(weights, 106_000, held, {}, PRICES) == [Order("IEF", -188)]
+    # Before its first fill the monthly sleeve takes its row, any day.
+    assert plan.should_trade(dataclasses.replace(target, fills_today=False), {"IEF": 400})
+    assert plan.hold(target, {"IEF": 400}, PRICES, 100_000)["SPY"] == 0.6
+
+
+def test_sleeves_that_share_a_symbol_are_never_idle():
+    monthly = book({"2026-11-25": {"SPY": 1.0}}, 0.5)
+    daily = book({"2026-11-25": {"IEF": 1.0}, "2026-11-27": {"SPY": 1.0}}, 0.5)
+    target = plan.target([monthly, daily])
+    assert target.idle == () and target.weights["SPY"] == 1.0

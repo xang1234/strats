@@ -53,6 +53,9 @@ class Target:
     fills_today: bool  # some sleeve's latest weights row fills at today's close
     universe: frozenset[str]  # every symbol an eligible sleeve may hold
     as_of: pd.Timestamp | None  # the earliest last close among the sleeves' data
+    # Universes of sleeves with no new row today that share no symbol with another sleeve. Once
+    # the account holds one, hold() keeps it as it drifted instead of resetting it to its row.
+    idle: tuple[frozenset[str], ...] = ()
 
 
 def sleeves(doc: Mapping) -> list[Sleeve]:
@@ -121,9 +124,10 @@ def target(
     holds. That is backtest.run's signal_lag 1 fill, and a row a strategy emits a bar late still
     fills, one day late, instead of never.
     """
-    # ponytail: when one sleeve rebalances the whole blend resets to targets, so a non-rebalancing
-    # sleeve loses its drift on those days. Keep per-sleeve books if that gap matters.
-    blended, fills, universe, ends = pd.Series(dtype=float), False, set(), []
+    # ponytail: the account cannot tell apart sleeves that share a symbol, so such a sleeve still
+    # resets to its row whenever any sleeve rebalances. Keep per-sleeve books if that bites.
+    books = list(books)
+    blended, fills, universe, ends, quiet = pd.Series(dtype=float), False, set(), [], []
     for share, symbols, weights, closes, before in books:
         universe.update(symbols)
         ends.append(closes[-1])
@@ -132,16 +136,22 @@ def target(
             continue
         blended = blended.add(share * rows.iloc[-1].fillna(0.0), fill_value=0.0)
         seen = before.loc[: closes[-1]]
-        fills |= seen.empty or rows.index[-1] > seen.index[-1]
+        new = seen.empty or rows.index[-1] > seen.index[-1]
+        fills |= new
+        if not new:
+            quiet.append(frozenset(symbols))
+    shared = {s for i, a in enumerate(books) for b in books[i + 1 :] for s in set(a[1]) & set(b[1])}
+    idle = tuple(u for u in quiet if not u & shared)
     # ponytail: long-only and unlevered, so the cash bound in orders() is the whole margin model.
     # Shorts need locate and borrow checks, and leverage needs buys sized from whatIf margin.
     if (blended < 0).any() or blended.sum() > 1 + 1e-9:
         raise Refused(f"blended weights {blended.round(4).to_dict()} are short or sum above 1")
-    return Target(blended, fills, frozenset(universe), min(ends, default=None))
+    return Target(blended, fills, frozenset(universe), min(ends, default=None), idle)
 
 
 def should_trade(target: Target, positions: Mapping[str, float]) -> bool:
-    """True on a sleeve's fill day, or while the account holds none of the universe.
+    """True on a sleeve's fill day, or while the account holds none of the universe or none of
+    an idle sleeve's universe.
 
     Pending orders do not count as held: a first deployment that stopped mid-batch finishes on any
     day's rerun, and orders() nets what is already pending. Never true with no eligible sleeve: an
@@ -152,7 +162,25 @@ def should_trade(target: Target, positions: Mapping[str, float]) -> bool:
         return False
     # ponytail: a missed fill day (refused, or not run) waits for the sleeve's next row, and a
     # dropped sleeve's holdings sell at the next rebalance. Add a catch-up rule if either bites.
-    return target.fills_today or not any(positions.get(s, 0) for s in target.universe)
+    return target.fills_today or not all(
+        any(positions.get(s, 0) for s in u) for u in (target.universe, *target.idle)
+    )
+
+
+def hold(
+    target: Target, positions: Mapping[str, float], prices: Mapping[str, float], nav: float
+) -> pd.Series:
+    """target.weights with each deployed idle sleeve's symbols at their held weight.
+
+    A daily sleeve's rebalance then leaves a monthly sleeve to drift between its rows, as
+    backtest.run does. An idle sleeve the account holds none of takes its row: its first deployment.
+    """
+    weights = target.weights.copy()
+    for universe in target.idle:
+        if any(positions.get(s, 0) for s in universe):
+            for s in universe:
+                weights[s] = positions.get(s, 0) * prices[s] / nav
+    return weights
 
 
 def orders(

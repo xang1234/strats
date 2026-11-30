@@ -3,3 +3,6 @@
 
 [sleeves]
 faber-gtaa = 0.6
+# Up to 200% gross within its share, so 0.2 holds at most 40% of NAV and the blend stays at or
+# under 100%: the executor neither shorts nor borrows.
+zarattini-industry-trend = 0.2
