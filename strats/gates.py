@@ -195,11 +195,18 @@ def highest_valid_gate(strategy: ModuleType) -> int:
 
     0 while the strategy file is untracked or has uncommitted changes.
     """
+    return validated(strategy)[0]
+
+
+def validated(strategy: ModuleType) -> tuple[int, ModuleType]:
+    """highest_valid_gate, and the module loaded from exactly the bytes it hashed, so a caller runs
+    the code those gates passed rather than a copy imported earlier. At gate 0, strategy itself."""
     path = Path(strategy.__file__)
     if _uncommitted(path):
-        return 0
+        return 0, strategy
     source = path.read_bytes()
-    spec, sha = _load_exact(strategy, source).SPEC, hashlib.sha256(source).hexdigest()
+    strategy = _load_exact(strategy, source)
+    spec, sha = strategy.SPEC, hashlib.sha256(source).hexdigest()
     frozen = freeze_date(spec, path).isoformat()
     deciding: dict[int, dict] = {}
     for line in _ledger_lines(ledger_path(spec, path)):
@@ -212,4 +219,4 @@ def highest_valid_gate(strategy: ModuleType) -> int:
     n = 0
     while (line := deciding.get(n + 1)) and line["passed"] and line["spec_sha"] == sha:
         n += 1
-    return n
+    return n, strategy

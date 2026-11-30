@@ -84,17 +84,19 @@ def instruments(doc: Mapping) -> dict[str, Instrument]:
 def eligible(
     sleeves: Iterable[Sleeve],
     registry: Mapping[str, ModuleType],
-    gate_of: Callable[[ModuleType], int],
+    gate_of: Callable[[ModuleType], tuple[int, ModuleType]],
 ) -> tuple[list[tuple[Sleeve, ModuleType]], dict[str, str]]:
-    """Sleeves that may trade, and the reason each other sleeve may not."""
+    """Sleeves that may trade, each with the module gate_of checked, and the reason each other
+    sleeve may not. gate_of returns a gate and the module it checked (gates.validated)."""
     kept, refused = [], {}
     for sleeve in sleeves:
-        strategy = registry.get(sleeve.id)
-        if strategy is None:
+        if (strategy := registry.get(sleeve.id)) is None:
             refused[sleeve.id] = "no strategy has this id"
-        elif (lag := strategy.SPEC.signal_lag) != LIVE_LAG:
+            continue
+        gate, strategy = gate_of(strategy)
+        if (lag := strategy.SPEC.signal_lag) != LIVE_LAG:
             refused[sleeve.id] = f"signal_lag {lag}; live trades at the close after the signal (1)"
-        elif (gate := gate_of(strategy)) < MIN_GATE:
+        elif gate < MIN_GATE:
             refused[sleeve.id] = f"highest valid gate is {gate}, below {MIN_GATE}"
         else:
             kept.append((sleeve, strategy))

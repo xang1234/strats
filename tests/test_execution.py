@@ -125,7 +125,7 @@ def test_only_gate_2_sleeves_with_signal_lag_1_are_eligible():
     registry = {"good": strategy(), "lag0": strategy(signal_lag=0), "gate1": strategy()}
     gate = {id(registry["gate1"]): 1}
     sleeves = [plan.Sleeve(s, 0.2) for s in ("good", "lag0", "gate1", "missing")]
-    kept, refused = plan.eligible(sleeves, registry, lambda s: gate.get(id(s), 2))
+    kept, refused = plan.eligible(sleeves, registry, lambda s: (gate.get(id(s), 2), s))
     assert [(sleeve.id, s) for sleeve, s in kept] == [("good", registry["good"])]
     assert set(refused) == {"lag0", "gate1", "missing"}
     assert "signal_lag 0" in refused["lag0"] and "gate is 1" in refused["gate1"]
@@ -413,7 +413,7 @@ def test_trade_command_sends_gated_sleeves_to_the_broker(tmp_path, monkeypatch, 
     good = strategy()
     good.weights = lambda prices: pd.DataFrame({"SPY": 1.0}, index=prices.index)
     monkeypatch.setattr(cli, "discover", lambda: {"good": good, "lag0": strategy(signal_lag=0)})
-    monkeypatch.setattr(gates, "highest_valid_gate", lambda strategy: 2)
+    monkeypatch.setattr(gates, "validated", lambda strategy: (2, strategy))
 
     def load(symbols, start, end):
         days = pd.date_range(end=FRIDAY, periods=5)

@@ -56,7 +56,7 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
     try:
         sleeves = plan.sleeves(_toml(Path("portfolios") / f"{portfolio}.toml"))
         instruments = plan.instruments(_toml(Path("instruments.toml")))
-        kept, skipped = plan.eligible(sleeves, registry, gates.highest_valid_gate)
+        kept, skipped = plan.eligible(sleeves, registry, gates.validated)
         for sleeve_id, why in skipped.items():
             print(f"{sleeve_id}: not traded: {why}")
         books = []
