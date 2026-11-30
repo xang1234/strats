@@ -1,6 +1,10 @@
 """IBKR: the run that guards every order, and the only code that imports ib_async.
 
 ib_async is the optional `ibkr` extra, so it is imported when IBKR() connects, never at import.
+
+strats assumes it is the only writer to the paper account: one TWS, client ID 1, and no manual
+orders during a run. The open-orders request is a snapshot, so an order that another session or a
+person places between that read and place() can be duplicated.
 """
 
 import math
