@@ -81,7 +81,7 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
             ibkr.run(broker, portfolio, target, instruments, closes, now, dry_run)
         finally:
             broker.disconnect()
-    except (plan.Refused, data.DataIntegrityError) as refused:
+    except (plan.Refused, gates.GateRefused, data.DataIntegrityError) as refused:
         print(f"strats: refused: {refused}", file=sys.stderr)
         return 2
     return 0
