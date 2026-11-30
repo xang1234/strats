@@ -28,9 +28,9 @@ def book(rows: dict[str, dict[str, float]], share=1.0, universe=("SPY", "IEF"), 
     return share, universe, weights, closes, weights.loc[: closes[-2]]
 
 
-def strategy(signal_lag=1):
+def strategy(signal_lag=1, id="dummy"):
     spec = Spec(
-        id="dummy",
+        id=id,
         source="own",
         url=None,
         published=None,
@@ -137,7 +137,11 @@ def test_a_blend_that_is_short_or_above_one_refuses(rows):
 
 
 def test_only_gate_2_sleeves_with_signal_lag_1_are_eligible():
-    registry = {"good": strategy(), "lag0": strategy(signal_lag=0), "gate1": strategy()}
+    registry = {
+        "good": strategy(id="good"),
+        "lag0": strategy(signal_lag=0, id="lag0"),
+        "gate1": strategy(id="gate1"),
+    }
     gate = {id(registry["gate1"]): 1}
     sleeves = [plan.Sleeve(s, 0.2) for s in ("good", "lag0", "gate1", "missing")]
     kept, refused = plan.eligible(sleeves, registry, lambda s: (gate.get(id(s), 2), s))
@@ -476,9 +480,10 @@ def strats_trade(monkeypatch, fake, load, at=MONDAY_3PM, dry_run=False):
 def test_trade_command_sends_gated_sleeves_to_the_broker(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     write_trade_config(tmp_path, {"good": 0.5, "lag0": 0.5}, ["SPY", "IEF"])
-    good = strategy()
+    good = strategy(id="good")
     good.weights = lambda prices: pd.DataFrame({"SPY": 1.0}, index=prices.index)
-    monkeypatch.setattr(cli, "discover", lambda: {"good": good, "lag0": strategy(signal_lag=0)})
+    lag0 = strategy(signal_lag=0, id="lag0")
+    monkeypatch.setattr(cli, "discover", lambda: {"good": good, "lag0": lag0})
     monkeypatch.setattr(gates, "validated", lambda strategy: (2, strategy))
 
     def load(symbols, start, end):

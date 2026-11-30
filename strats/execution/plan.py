@@ -89,13 +89,16 @@ def eligible(
     gate_of: Callable[[ModuleType], tuple[int, ModuleType]],
 ) -> tuple[list[tuple[Sleeve, ModuleType]], dict[str, str]]:
     """Sleeves that may trade, each with the module gate_of checked, and the reason each other
-    sleeve may not. gate_of returns a gate and the module it checked (gates.validated)."""
+    sleeve may not. gate_of returns a gate and the module it checked (gates.validated). Raises
+    Refused when that module has another id than its sleeve: its file changed after the import."""
     kept, refused = [], {}
     for sleeve in sleeves:
         if (strategy := registry.get(sleeve.id)) is None:
             refused[sleeve.id] = "no strategy has this id"
             continue
         gate, strategy = gate_of(strategy)
+        if strategy.SPEC.id != sleeve.id:
+            raise Refused(f"sleeve {sleeve.id!r} reads a file that is now {strategy.SPEC.id!r}")
         if (lag := strategy.SPEC.signal_lag) != LIVE_LAG:
             refused[sleeve.id] = f"signal_lag {lag}; live trades at the close after the signal (1)"
         elif gate < MIN_GATE:
