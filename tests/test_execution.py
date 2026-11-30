@@ -500,6 +500,18 @@ def test_trade_command_sends_gated_sleeves_to_the_broker(tmp_path, monkeypatch, 
     assert strats_trade(monkeypatch, fake, load) == 2
 
 
+def test_a_sleeve_with_one_close_refuses(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    write_trade_config(tmp_path, {"good": 1.0}, ["SPY", "IEF"])
+    good = strategy(id="good")
+    good.weights = lambda prices: pd.DataFrame({"SPY": 1.0}, index=prices.index)
+    monkeypatch.setattr(cli, "discover", lambda: {"good": good})
+    monkeypatch.setattr(gates, "validated", lambda strategy: (2, strategy))
+    fake = FakeIB()
+    assert strats_trade(monkeypatch, fake, lambda symbols, start, end: CLOSE_FRAME) == 2
+    assert fake.open == []
+
+
 def test_no_eligible_sleeve_never_trades_so_holdings_are_not_sold():
     target = plan.target([])
     assert plan.should_trade(target, {"SPY": 10}) is False
