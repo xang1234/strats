@@ -54,7 +54,7 @@ def run(
         raise Refused(f"account {account} is not a paper account (ids start {PAPER_PREFIX})")
     today = now().astimezone(NEW_YORK).date()
     ref = order_ref(portfolio, today)
-    positions, pending = broker.positions(), broker.pending(ref)
+    positions, pending = broker.positions(instruments), broker.pending(ref)
     targeted = {s for s, w in target.weights.items() if w}
     # ponytail: the account is strats' alone, so a holding it cannot price refuses the run.
     if unknown := sorted({*positions, *pending, *targeted, *target.universe} - set(instruments)):
@@ -220,11 +220,18 @@ class IBKR:
             raise Refused(f"TotalCashValue is in {[v.currency for v in cash]}, not one USD value")
         return float(cash[0].value)
 
-    def positions(self) -> dict[str, float]:
+    def positions(self, instruments: Mapping[str, Instrument]) -> dict[str, float]:
+        """Shares held per instrument. A contract that is not one an instrument names keys by its
+        full contract, so run() refuses it as outside instruments.toml."""
         held: dict[str, float] = {}
         for p in self.ib.reqPositions():  # asks TWS now; IB.positions() is the startup cache
-            c = p.contract
-            key = c.symbol if c.secType == "STK" else f"{c.symbol}:{c.secType}:{c.conId}"
+            c, i = p.contract, instruments.get(p.contract.symbol)
+            # ponytail: symbol, secType and currency name one US listing. Match conId from
+            # reqContractDetails if an instrument's symbol ever lists twice in one currency.
+            if i and (c.secType, c.currency) == (i.sec_type, i.currency):
+                key = c.symbol
+            else:
+                key = f"{c.symbol}:{c.secType}:{c.currency}:{c.conId}"
             if p.account == self._account and p.position:
                 held[key] = held.get(key, 0) + p.position
         return held

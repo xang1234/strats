@@ -211,7 +211,7 @@ class FakeIB:
     def cash(self):
         return self.cash_value
 
-    def positions(self):
+    def positions(self, instruments):
         return dict(self.held)
 
     def pending(self, ref):
@@ -598,7 +598,7 @@ def test_a_startup_sync_that_timed_out_does_not_connect(tws):
 
 def test_positions_come_from_tws_now_not_the_startup_cache(tws):
     tws.live = [ib_position("SPY", 10), ib_position("IEF", 5, "DU2"), ib_position("IEF", 0)]
-    assert ibkr.IBKR().positions() == {"SPY": 10}
+    assert ibkr.IBKR().positions(INSTRUMENTS) == {"SPY": 10}
 
 
 @pytest.mark.parametrize(
