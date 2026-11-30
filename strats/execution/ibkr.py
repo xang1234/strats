@@ -42,6 +42,11 @@ def order_ref(portfolio: str, today: date) -> str:
     return f"strats-{portfolio}-{today.isoformat()}"
 
 
+def require_paper(broker) -> None:
+    if not (account := broker.account()).startswith(PAPER_PREFIX):
+        raise Refused(f"account {account} is not a paper account (ids start {PAPER_PREFIX})")
+
+
 def run(
     broker,
     portfolio: str,
@@ -65,9 +70,7 @@ def run(
     today, raises Refused naming the orders it placed.
     Runs never overlap, as IBKR connects on CLIENT_ID.
     """
-    account = broker.account()
-    if not account.startswith(PAPER_PREFIX):
-        raise Refused(f"account {account} is not a paper account (ids start {PAPER_PREFIX})")
+    require_paper(broker)
     ref = order_ref(portfolio, today)
     positions, pending = broker.positions(instruments), broker.pending(ref, instruments)
     targeted = {s for s, w in target.weights.items() if w}
@@ -198,6 +201,26 @@ def pending_quantities(trades: Iterable, ref: str, symbols: Mapping[int, str]) -
     return out
 
 
+def fill_line(fill, symbols: Mapping[int, str]) -> dict:
+    """An ib_async Fill as a fills-file line, its symbol keyed like positions by symbol_of, its
+    shares signed. commission is None until TWS sends the execution's commission report."""
+    e, report = fill.execution, fill.commissionReport
+    commission = None
+    if report.execId == e.execId:  # ib_async starts each Fill with an empty report
+        if report.currency != "USD":  # the cost is in bps of a USD notional
+            raise Refused(f"execution {e.execId} paid commission in {report.currency!r}, not USD")
+        commission = report.commission
+    return {
+        "exec_id": e.execId,
+        "order_ref": e.orderRef,
+        "time": e.time.isoformat(),
+        "symbol": symbol_of(fill.contract, symbols),
+        "shares": e.shares if e.side == "BOT" else -e.shares,
+        "price": e.price,
+        "commission": commission,
+    }
+
+
 def symbol_of(c, symbols: Mapping[int, str]) -> str:
     """The instrument symbol whose resolved conId is contract c's, else c's full identity, which
     names no instrument, so run() refuses it."""
@@ -313,6 +336,13 @@ class IBKR:
         """pending_quantities of every open order, including the ones this connection placed:
         place() sends the resolved conId, so ib_async keeps it on them."""
         return pending_quantities(self.ib.reqAllOpenOrders(), ref, self._symbols(instruments))
+
+    def fills(self, instruments: Mapping[str, Instrument]) -> list[dict]:
+        """fill_line of each execution TWS served at connect. ib_async keeps those Fills and adds
+        each commission report as it arrives; a second reqExecutions() returns copies of seen
+        executions whose reports never arrive."""
+        symbols = self._symbols(instruments)  # its requests also let late reports land
+        return [fill_line(f, symbols) for f in self.ib.fills()]
 
     def previous_session(self, instrument: Instrument, today: date) -> date:
         """The contract's last trading session before today, from IBKR's historical schedule."""

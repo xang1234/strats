@@ -1,4 +1,5 @@
-"""`strats gate <id> --gate N`, `strats status` and `strats trade --portfolio <name>`.
+"""`strats gate <id> --gate N`, `strats status`, `strats trade --portfolio <name>` and
+`strats report --portfolio <name>`.
 
 Gate exit codes: 0 pass, 1 the gate ran and failed, 2 refused and wrote nothing (unknown id,
 uncommitted changes, too little data, rows that change once later closes arrive, or gate 2 already
@@ -6,6 +7,9 @@ ran for this freeze date).
 Trade exit codes: 0 traded or nothing to do, 1 error, 2 refused with no order placed, except a
 batch refused mid-way (the cutoff, or pending orders that changed), whose message names the orders
 it placed.
+Report exit codes: 0 reported, whatever the gate 3 verdicts, 1 error, 2 refused (not a paper
+account, two sleeves trading one symbol, a missing close, or uncommitted files when a gate 3 line is
+due). The new fills it read are saved before any refusal after the connection.
 """
 
 import argparse
@@ -17,7 +21,7 @@ from functools import partial
 from pathlib import Path
 
 from strats import gates
-from strats.execution import ibkr, plan
+from strats.execution import ibkr, plan, report
 from strats.strategies import discover
 
 
@@ -31,11 +35,15 @@ def main(argv: list[str] | None = None) -> int:
     trade = commands.add_parser("trade", help="place today's market-on-close orders on IBKR")
     trade.add_argument("--portfolio", required=True, help="name of a portfolios/<name>.toml file")
     trade.add_argument("--dry-run", action="store_true", help="make every check, place nothing")
+    cost = commands.add_parser("report", help="save new fills, compare their cost (gate 3)")
+    cost.add_argument("--portfolio", required=True, help="name of a portfolios/<name>.toml file")
     args = parser.parse_args(argv)
 
     registry = discover()
     if args.command == "trade":
         return _trade(args.portfolio, args.dry_run, registry)
+    if args.command == "report":
+        return _report(args.portfolio, registry)
     try:
         if args.command == "status":
             for strategy_id, strategy in sorted(registry.items()):
@@ -83,6 +91,26 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
             ibkr.run(broker, portfolio, target, instruments, closes, today, now, dry_run)
         finally:
             broker.disconnect()
+    except (plan.Refused, gates.GateRefused, data.DataIntegrityError) as refused:
+        print(f"strats: refused: {refused}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _report(portfolio: str, registry: dict) -> int:
+    from strats import data
+
+    try:
+        sleeves = plan.sleeves(_toml(Path("portfolios") / f"{portfolio}.toml"))
+        instruments = plan.instruments(_toml(Path("instruments.toml")))
+        today = datetime.now(ibkr.NEW_YORK).date()
+        broker = ibkr.IBKR()
+        try:
+            ibkr.require_paper(broker)
+            fetched = broker.fills(instruments)
+        finally:
+            broker.disconnect()
+        report.run(portfolio, fetched, sleeves, registry, today, data.load)
     except (plan.Refused, gates.GateRefused, data.DataIntegrityError) as refused:
         print(f"strats: refused: {refused}", file=sys.stderr)
         return 2

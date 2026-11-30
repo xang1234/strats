@@ -641,6 +641,7 @@ class FakeTWS:
         self.sessions = ["20261125", "20261127", "20261130"]  # refDates; Thanksgiving closed
         self.status = "Submitted"  # where a placed order settles after PendingSubmit
         self.trade = None
+        self.executions: list = []  # IB.fills(): the connect sync's Fills, reports applied
 
     def connect(self, host, port, clientId, timeout=4, raiseSyncErrors=False):
         if clientId == self.client_id:
@@ -669,6 +670,17 @@ class FakeTWS:
 
     def reqAllOpenOrders(self):
         return self.trades
+
+    def fills(self):
+        return self.executions
+
+    def reqExecutions(self, execFilter=None):
+        # ib_async 2.1.0 returns new Fills for executions it has seen, and their commission
+        # reports go to the first copies, so these keep the empty report each Fill starts with.
+        empty = types.SimpleNamespace(execId="", commission=0.0, currency="")
+        return [
+            types.SimpleNamespace(**{**vars(f), "commissionReport": empty}) for f in self.executions
+        ]
 
     def disconnect(self):
         self.client_id = None
@@ -706,19 +718,6 @@ class FakeTWS:
     def waitOnUpdate(self, timeout=0):
         self.trade.orderStatus.status = self.status
         return True
-
-
-@pytest.fixture
-def tws(monkeypatch):
-    """A FakeTWS behind a stand-in ib_async module, so IBKR() connects to it."""
-    tws = FakeTWS()
-    module = types.ModuleType("ib_async")
-    module.IB = lambda: tws
-    module.Order = module.Contract = types.SimpleNamespace
-    module.RequestError = type("RequestError", (Exception,), {})
-    monkeypatch.setitem(sys.modules, "ib_async", module)
-    monkeypatch.setattr(ibkr, "ACK_SECONDS", 0.05)
-    return tws
 
 
 def test_a_startup_sync_that_timed_out_does_not_connect(tws):
