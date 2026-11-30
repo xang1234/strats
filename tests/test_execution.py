@@ -80,14 +80,20 @@ def test_buys_spend_the_cash_left_less_the_buffer():
     assert plan.orders({"IEF": 1.0}, 10_000, {"SPY": 1}, {}, prices) == [Order("IEF", 97)]
 
 
-def test_a_sell_never_needs_a_pending_buy_to_fill():
-    # A run today left a 120 SPY buy pending, then the target fell to 30% (60 SPY).
+@pytest.mark.parametrize(
+    "held, pending, target, after_cancel",
+    [
+        ({}, {"SPY": 120}, 0.3, [Order("SPY", 60)]),  # 120 to buy, then the target fell to 60
+        ({"SPY": 100}, {"SPY": 20}, 0.3, [Order("SPY", -40)]),  # held 100, 20 more to buy
+        ({"SPY": 100}, {"SPY": -60}, 0.5, []),  # held 100, 60 to sell, then the target rose to 100
+    ],
+    ids=["sell-unowned", "sell-against-a-buy", "buy-against-a-sell"],
+)
+def test_an_order_never_opposes_a_pending_one(held, pending, target, after_cancel):
     with pytest.raises(plan.Refused):
-        plan.orders({"SPY": 0.3}, 100_000, {}, {"SPY": 120}, PRICES)  # sells 60 not yet owned
-    # Holding 100, selling 60 leaves 40 even if the pending 20 never fills.
-    assert plan.orders({"SPY": 0.3}, 100_000, {"SPY": 100}, {"SPY": 20}, PRICES) == [
-        Order("SPY", -60)
-    ]
+        plan.orders({"SPY": target}, 100_000, held, pending, PRICES)
+    # The operator cancels the pending order in TWS, and the rerun trades from what is held.
+    assert plan.orders({"SPY": target}, 100_000, held, {}, PRICES) == after_cancel
 
 
 def test_orders_under_the_minimum_notional_are_skipped():
@@ -405,6 +411,16 @@ def test_pending_counts_unfilled_shares_of_live_orders_tagged_today():
     for ref in ("", "strats-paper-2026-11-27", "strats-live-2026-11-30"):
         with pytest.raises(plan.Refused):
             ibkr.pending_quantities([*trades, ib_trade("SPY", 9, ref)], REF)
+    with pytest.raises(plan.Refused):  # a buy and a sell on one symbol do not net
+        ibkr.pending_quantities([*trades, ib_trade("SPY", -60, REF)], REF)
+
+
+def test_pending_sells_count_gross_so_sells_never_exceed_holdings():
+    fake = FakeIB()
+    fake.held, fake.open = {"SPY": 100}, [("SPY", 20, REF), ("SPY", -60, REF)]
+    with pytest.raises(plan.Refused):  # nets to -40, so selling 60 more would sell 120 of 100
+        trade(fake, target=dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.0})))
+    assert fake.open == [("SPY", 20, REF), ("SPY", -60, REF)]
 
 
 def test_orders_reach_ibkr_as_tagged_market_on_close_day_orders():
