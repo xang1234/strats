@@ -17,16 +17,19 @@ if [ "$base" = "$(git rev-parse HEAD)" ]; then
   echo "ledger append-only: base is HEAD, skipped"
   exit 0
 fi
+listing=$(mktemp)
+git ls-tree -z --name-only "$base" ledger/ > "$listing"  # a failed read stops here, under set -e
 bad=0
 while IFS= read -r -d '' f; do
   case $f in *.jsonl) ;; *) continue ;; esac
   if [ "$(git cat-file -t "HEAD:$f" 2>/dev/null)" != blob ]; then
     echo "::error file=$f::$f was deleted or replaced; ledger files are append-only"
     bad=1
-  elif ! cmp -s -n "$(git cat-file -s "$base:$f")" <(git cat-file blob "$base:$f") <(git cat-file blob "HEAD:$f"); then
+  elif [ "$(git cat-file -s "$base:$f")" != 0 ] &&
+    ! cmp -s -n "$(git cat-file -s "$base:$f")" <(git cat-file blob "$base:$f") <(git cat-file blob "HEAD:$f"); then
     echo "::error file=$f::$f changed or lost a line from $base; ledger lines may only be appended"
     bad=1
   fi
-done < <(git ls-tree -z --name-only "$base" ledger/)
+done < "$listing"
 [ $bad = 0 ] && echo "ledger append-only: ok against $base"
 exit $bad
