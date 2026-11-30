@@ -170,11 +170,9 @@ def orders(
     day makes the same plan and orders only what pending orders lack. pending holds one direction
     per symbol (ibkr.pending_quantities). Each run places its orders whole, so a symbol's pending
     order is the plan's, and the plan's buys fit its cash. Raises Refused when a pending order is
-    any other, however small, which the operator cancels in TWS before a rerun, or when shares held
-    now would not cover the pending sells, and then every new sell, whatever min_notional drops.
+    any other, however small, which the operator cancels in TWS before a rerun, or when a new sell
+    would exceed the shares held less pending sells.
     """
-    if uncovered := {s: q for s, q in pending.items() if q < 0 and positions.get(s, 0) + q < 0}:
-        raise Refused(f"pending sells {uncovered} exceed shares held {dict(positions)}")
 
     def big_enough(batch: dict[str, float]) -> dict[str, int]:
         whole = {s: math.trunc(q) for s, q in batch.items()}

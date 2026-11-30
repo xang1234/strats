@@ -49,11 +49,11 @@ def run(
     yesterday, today the New York date the target was planned for, which names the ref and the
     sessions, and now the wall clock. Raises Refused, with nothing placed, for an account that is
     not paper, an open order strats did not place today, a holding or symbol outside instruments,
-    data that does not end at the previous session, a NAV at or below zero, a non-trading day, a
-    time past the batch's earliest cutoff, or any order whatIf rejects. A dry run makes every
-    check. The clock is read again just before each order, and a run that reaches the cutoff or
-    leaves today raises Refused naming the orders it placed. Runs never overlap, as IBKR connects
-    on CLIENT_ID.
+    pending sells the holdings do not cover, data that does not end at the previous session, a NAV
+    at or below zero, a non-trading day, a time past the batch's earliest cutoff, or any order
+    whatIf rejects. A dry run makes every check. The clock is read again just before each order,
+    and a run that reaches the cutoff or leaves today raises Refused naming the orders it placed.
+    Runs never overlap, as IBKR connects on CLIENT_ID.
     """
     account = broker.account()
     if not account.startswith(PAPER_PREFIX):
@@ -64,6 +64,8 @@ def run(
     # ponytail: the account is strats' alone, so a holding it cannot price refuses the run.
     if unknown := sorted({*positions, *pending, *targeted, *target.universe} - set(instruments)):
         raise Refused(f"{unknown} are not in instruments.toml, so strats cannot price them")
+    if uncovered := {s: q for s, q in pending.items() if q < 0 and positions.get(s, 0) + q < 0}:
+        raise Refused(f"pending sells {uncovered} exceed shares held {dict(positions)}")
     if target.universe:
         sessions = {broker.previous_session(instruments[s], today) for s in target.universe}
         ends = {target.as_of.date(), closes.index[-1].date()}
