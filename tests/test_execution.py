@@ -188,10 +188,12 @@ TARGET = plan.Target(pd.Series({"SPY": 0.6, "IEF": 0.4}), True, frozenset({"SPY"
 FIRST_BATCH = [("IEF", 392, REF), ("SPY", 117, REF)]  # 98% of 40% and 60% of 100,000 cash
 
 
-def ib_trade(symbol, quantity, ref, status="PreSubmitted", filled=0):
+def ib_trade(symbol, quantity, ref, status="PreSubmitted", filled=0, currency="USD"):
     """An ib_async Trade as reqAllOpenOrders returns it."""
     return types.SimpleNamespace(
-        contract=types.SimpleNamespace(symbol=symbol),
+        contract=types.SimpleNamespace(
+            symbol=symbol, secType="STK", currency=currency, conId=listing(symbol, "STK", currency)
+        ),
         order=types.SimpleNamespace(
             orderRef=ref, action="BUY" if quantity > 0 else "SELL", totalQuantity=abs(quantity)
         ),
@@ -664,6 +666,13 @@ def test_a_holding_named_like_an_instrument_but_another_contract_refuses(tws, he
     with pytest.raises(plan.Refused):  # not the USD stock instruments.toml names, so not held
         ibkr.run(ibkr.IBKR(), "paper", target, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
     assert tws.trades == []
+
+
+def test_a_tagged_order_on_another_listing_refuses(tws):
+    tws.trades = [ib_trade("SPY", 117, REF, currency="CAD")]  # not the SPY instruments.toml names
+    with pytest.raises(plan.Refused):  # rather than count as the USD SPY buy and skip it
+        ibkr.run(ibkr.IBKR(), "paper", TARGET, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
+    assert len(tws.trades) == 1
 
 
 @pytest.mark.parametrize("accounts", [[], ["DU1", "DU2"]], ids=["none", "two"])
