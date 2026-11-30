@@ -68,6 +68,8 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
             if missing := sorted(set(universe) - set(instruments)):
                 raise plan.Refused(f"{sleeve.id} trades {missing}, which instruments.toml lacks")
             prices = data.load(universe, None, None)  # the same call gate 2 makes
+            if len(prices) < 2:  # yesterday's run needs a close before the last
+                raise plan.Refused(f"{sleeve.id} has {len(prices)} close; it needs 2")
             weights = _rows_known(strategy, prices, today)
             before = _rows_known(strategy, prices.iloc[:-1], prices.index[-1])  # yesterday's run
             books.append((sleeve.share, universe, weights, prices.index, before))
