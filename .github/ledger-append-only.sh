@@ -18,6 +18,7 @@ if [ "$base" = "$(git rev-parse HEAD)" ]; then
   exit 0
 fi
 listing=$(mktemp)
+trap 'rm -f "$listing"' EXIT
 git ls-tree -z --name-only "$base" ledger/ > "$listing"  # a failed read stops here, under set -e
 bad=0
 while IFS= read -r -d '' f; do
