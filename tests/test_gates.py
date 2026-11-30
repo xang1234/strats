@@ -8,6 +8,7 @@ import sys
 import types
 import uuid
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -417,6 +418,72 @@ def test_a_backtest_rejection_refuses(repo):
 
     with pytest.raises(gates.GateRefused):
         gates.run_gate(load_strategy(path), 1, Prices())
+
+
+# Row stability: live trades the rows a strategy emits on a session's morning, from the closes
+# before it plus the session's date unpriced. The gates score the rows full history emits.
+
+# dropna() discards the unpriced session date, so each morning the month so far ends at the last
+# close: a new row every day that full history moves to the month's last close.
+PROVISIONAL = """\
+    closes = prices.dropna()
+    month_ends = closes.groupby(closes.index.to_period("M")).tail(1).index
+    return pd.DataFrame(1.0, index=month_ends, columns=prices.columns)"""
+LOOKAHEAD = "    return (prices.shift(-1) > prices).astype(float)"  # tomorrow's close
+REWRITES = "    return prices / prices.max()"  # every row moves when a new high arrives
+JUMP_LOOKAHEAD = (
+    "    return (~prices.shift(-1).div(prices).gt(1.1)).astype(float)"  # cash before a jump
+)
+
+
+@pytest.mark.parametrize(
+    "rule", [PROVISIONAL, LOOKAHEAD, REWRITES], ids=["provisional", "lookahead", "rewrites"]
+)
+def test_a_gate_refuses_rows_that_change_once_later_closes_arrive(repo, monkeypatch, rule):
+    path = write(repo, weights=rule)
+    commit(repo, "2016-06-01")
+    monkeypatch.setattr(cli, "discover", lambda: {"dummy": load_strategy(path)})
+    monkeypatch.setitem(sys.modules, "strats.data", types.SimpleNamespace(load=Prices()))
+
+    assert cli.main(["gate", "dummy", "--gate", "1"]) == 2
+    assert cli.main(["gate", "dummy", "--gate", "2"]) == 2
+    assert ledger_lines(repo) == []
+
+
+def test_a_gate_refuses_a_lookahead_that_changes_one_row_in_the_whole_window(repo, monkeypatch):
+    """A rule that peeks at tomorrow only before a 15% jump differs on one morning; sampling
+    mornings would miss it unless that morning happened to be sampled."""
+    path = write(repo, tolerance={"cagr": 1.0}, weights=JUMP_LOOKAHEAD)
+    commit(repo, "2016-06-01")
+    monkeypatch.setattr(cli, "discover", lambda: {"dummy": load_strategy(path)})
+    prices = synthetic_prices()
+    window = prices.loc[slice(*IN_SAMPLE)]
+    for day in window.index[40:400:37]:  # one shock per run
+        shocked = prices.copy()
+        shocked.loc[day, "AAA"] *= 1.15
+        monkeypatch.setitem(sys.modules, "strats.data", types.SimpleNamespace(load=Prices(shocked)))
+        assert cli.main(["gate", "dummy", "--gate", "1"]) == 2, day
+    assert ledger_lines(repo) == []
+
+
+def test_rows_equal_to_a_billionth_count_as_the_same_row():
+    rows = pd.DataFrame({"AAA": [0.8]}, index=pd.DatetimeIndex(["2016-01-04"]))
+    moved = rows + 5e-6  # 0.800005: 2 shares at 10m NAV and $20 a share
+    assert gates._rows_differ(rows, rows + 1e-12).sum() == 0
+    assert gates._rows_differ(rows, moved).sum() == 1
+
+
+def test_the_monthly_template_passes_the_row_check(repo):
+    # Its month's last close is known once the next session's date is in prices, which is the
+    # morning run's unpriced row, so live emits each month-end row on the day backtest.run fills it.
+    doc = (Path(__file__).parents[1] / "ADDING_A_PAPER.md").read_text()
+    template = doc.split("```python\n")[1].split("```")[0]
+    body = template.split("def weights(prices: pd.DataFrame) -> pd.DataFrame:\n")[1]
+    path = write(repo, weights=body.rstrip())
+    commit(repo, "2016-06-01")
+
+    for gate in gates.GATES:
+        assert gates.run_gate(load_strategy(path), gate, Prices())["gate"] == gate
 
 
 # Validity
