@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 
+import pandas as pd
+
 from strats import gates
 from strats.execution import ibkr, plan
 from strats.strategies import discover
@@ -60,17 +62,18 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
         kept, skipped = plan.eligible(sleeves, registry, gates.validated)
         for sleeve_id, why in skipped.items():
             print(f"{sleeve_id}: not traded: {why}")
+        today = datetime.now(ibkr.NEW_YORK).date()
         books = []
         for sleeve, strategy in kept:
             universe = strategy.SPEC.universe
             if missing := sorted(set(universe) - set(instruments)):
                 raise plan.Refused(f"{sleeve.id} trades {missing}, which instruments.toml lacks")
             prices = data.load(universe, None, None)  # the same call gate 2 makes
-            before = strategy.weights(prices.iloc[:-1])  # what yesterday's run saw
-            books.append((sleeve.share, universe, strategy.weights(prices), prices.index, before))
+            weights = _rows_known(strategy, prices, today)
+            before = _rows_known(strategy, prices.iloc[:-1], prices.index[-1])  # yesterday's run
+            books.append((sleeve.share, universe, weights, prices.index, before))
         target = plan.target(books)
-        month_ago = datetime.now(ibkr.NEW_YORK).date() - timedelta(days=30)
-        closes = data.load(tuple(instruments), month_ago, None)
+        closes = data.load(tuple(instruments), today - timedelta(days=30), None)
         broker = ibkr.IBKR()
         try:
             now = partial(datetime.now, ibkr.NEW_YORK)  # read again before each order
@@ -81,6 +84,17 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
         print(f"strats: refused: {refused}", file=sys.stderr)
         return 2
     return 0
+
+
+def _rows_known(strategy, prices: pd.DataFrame, session) -> pd.DataFrame:
+    """The strategy's rows through prices' last close, on the morning of session.
+
+    The strategy runs on prices plus session's date with no close yet: the price row backtest.run
+    fills a signal_lag 1 row at. A rule that needs the next session's date to know a period ended,
+    like GTAA's month end before Memorial Day, then emits the row the backtest fills today.
+    """
+    dates = prices.index.append(pd.DatetimeIndex([session]))
+    return strategy.weights(prices.reindex(dates)).loc[: prices.index[-1]]
 
 
 def _toml(path: Path) -> dict:

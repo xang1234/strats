@@ -108,12 +108,12 @@ def target(
 ) -> Target:
     """Blend (share, universe, weights, closes, before) books into one target.
 
-    closes ends at yesterday, so today is the bar after closes[-1]. weights is the strategy run on
-    closes, and before is the same strategy run on closes without its last bar: what yesterday's
-    run saw. A sleeve's latest row dated on or before closes[-1] is in force, and it fills today
-    when it is new, dated after every row `before` holds. That is backtest.run's signal_lag 1 fill
-    for a row emitted on its own date, and a row a strategy can only emit a bar late (a month end
-    known once the next month's first close arrives) still fills, one day late, instead of never.
+    closes ends at yesterday, so today is the bar after closes[-1]. weights is the strategy's rows
+    from a run on closes with today's date appended unpriced (cli._rows_known), and before the
+    same for yesterday: what yesterday's run saw. A sleeve's latest row dated on or before
+    closes[-1] is in force, and it fills today when it is new, dated after every row `before`
+    holds. That is backtest.run's signal_lag 1 fill, and a row a strategy emits a bar late still
+    fills, one day late, instead of never.
     """
     # ponytail: when one sleeve rebalances the whole blend resets to targets, so a non-rebalancing
     # sleeve loses its drift on those days. Keep per-sleeve books if that gap matters.

@@ -711,8 +711,7 @@ def test_place_returns_only_once_tws_holds_the_order(tws, status, accepted):
 
 
 def test_a_row_a_strategy_emits_a_bar_late_still_fills_once():
-    """A month end on a weekday holiday (Memorial Day 2027-05-31): GTAA's 05-28 row exists only
-    once June's first close is in, so it must fill on the next run, and only that run."""
+    """A 05-28 row that yesterday's run did not have fills on the next run, and only that run."""
     days = pd.DatetimeIndex(["2027-05-27", "2027-05-28", "2027-06-01"])
     april = {"SPY": 0.6, "IEF": 0.0}
     may = {"SPY": 0.0, "IEF": 0.6}
