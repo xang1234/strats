@@ -844,17 +844,23 @@ def test_a_row_a_strategy_emits_a_bar_late_still_fills_once():
     assert not again.fills_today
 
 
-def test_gtaa_sells_a_holiday_month_end_at_the_close_the_backtest_does(tmp_path, monkeypatch):
-    """Memorial Day 2027-05-31 ends May, so May's last close is 05-28, and backtest.run fills
-    May's row at the next price row, 06-01. The 06-01 run must place it and the 06-02 run none."""
+def gtaa_through_memorial_day(tmp_path, monkeypatch) -> pd.DataFrame:
+    """GTAA as the one gated sleeve, and its closes through 2027-06-01 with Memorial Day 05-31
+    closed. Every month ends above its 10-month average but May, whose row is all cash."""
     days = pd.bdate_range("2026-06-01", "2027-06-01").difference(pd.DatetimeIndex(["2027-05-31"]))
     closes = pd.Series(range(100, 100 + len(days)), index=days, dtype=float)
-    closes["2027-05-28"] = 100.0  # May ends below its 10-month average, so May's row is all cash
-    frame = pd.DataFrame({s: closes for s in faber_gtaa.SPEC.universe})
+    closes["2027-05-28"] = 100.0
     monkeypatch.chdir(tmp_path)
     write_trade_config(tmp_path, {"faber-gtaa": 1.0}, faber_gtaa.SPEC.universe)
     monkeypatch.setattr(cli, "discover", lambda: {"faber-gtaa": faber_gtaa})
     monkeypatch.setattr(gates, "validated", lambda strategy: (2, strategy))
+    return pd.DataFrame({s: closes for s in faber_gtaa.SPEC.universe})
+
+
+def test_gtaa_sells_a_holiday_month_end_at_the_close_the_backtest_does(tmp_path, monkeypatch):
+    """Memorial Day 2027-05-31 ends May, so May's last close is 05-28, and backtest.run fills
+    May's row at the next price row, 06-01. The 06-01 run must place it and the 06-02 run none."""
+    frame = gtaa_through_memorial_day(tmp_path, monkeypatch)
 
     def through(day):
         return lambda symbols, start, end: frame.loc[: pd.Timestamp(day), list(symbols)]
@@ -873,6 +879,42 @@ def test_gtaa_sells_a_holiday_month_end_at_the_close_the_backtest_does(tmp_path,
         date(2027, 6, 1): [("SPY", -20, "strats-paper-2027-06-01")],
         date(2027, 6, 2): [],
     }
+
+
+@pytest.mark.parametrize("held, code", [({}, 2), ({"SPY": 20}, 0)], ids=["undeployed", "deployed"])
+def test_a_run_from_a_holiday_across_midnight_is_the_holidays_run(
+    tmp_path, monkeypatch, held, code
+):
+    """The run reads Memorial Day 2027-05-31 at 23:59, then every clock reads 06-01 00:01. Both
+    days' previous session is 05-28, so the data is fresh for either. GTAA learns May ended only
+    from a 06-01 session, so planning as of 05-31 and ordering as of 06-01 buys all five on
+    April's weights, or skips May's sale. The whole run is the holiday's, which places nothing."""
+    frame = gtaa_through_memorial_day(tmp_path, monkeypatch)
+
+    def load(symbols, start, end):
+        return frame.loc[start and pd.Timestamp(start) : pd.Timestamp(end), list(symbols)]
+
+    clock = iter([datetime(2027, 5, 31, 23, 59, tzinfo=NY)])
+    tuesday = datetime(2027, 6, 1, 0, 1, tzinfo=NY)
+    monkeypatch.setattr(cli, "datetime", types.SimpleNamespace(now=lambda tz: next(clock, tuesday)))
+    monkeypatch.setattr(data, "load", load)
+    fake = FakeIB()
+    fake.held, fake.previous = held, date(2027, 5, 28)
+    fake.session_close = lambda instrument, today: (
+        None if today == date(2027, 5, 31) else datetime.combine(today, time(16), NY)
+    )
+    monkeypatch.setattr(ibkr, "IBKR", lambda: fake)
+    assert cli.main(["trade", "--portfolio", "paper"]) == code
+    assert fake.open == []
+
+
+def test_a_clock_on_another_day_than_the_runs_places_nothing():
+    """Monday 15:00 is before Tuesday's cutoff, but it is not Tuesday."""
+    fake = FakeIB()
+    tuesday = date(2026, 12, 1)
+    with pytest.raises(plan.Refused):
+        ibkr.run(fake, "paper", TARGET, INSTRUMENTS, CLOSE_FRAME, tuesday, lambda: fake.now, False)
+    assert fake.open == []
 
 
 def test_a_transient_validation_error_is_waited_out(tws):
