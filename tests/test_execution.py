@@ -98,6 +98,13 @@ def test_an_order_never_opposes_a_pending_one(held, pending, target, after_cance
     assert plan.orders({"SPY": target}, 100_000, held, {}, PRICES) == after_cancel
 
 
+def test_pending_sells_above_the_holding_refuse_when_the_rest_is_under_the_minimum():
+    # Selling all 100 IEF is pending as 101, and the 1-share difference is $50, under $100.
+    prices = {"SPY": 500.0, "IEF": 50.0}
+    with pytest.raises(plan.Refused):
+        plan.orders({"SPY": 1.0}, 100_000, {"IEF": 100}, {"IEF": -101}, prices)
+
+
 def test_orders_under_the_minimum_notional_are_skipped():
     prices = {"IEF": 50.0}  # 50% of 100,000 is 1,000 shares
     assert plan.orders({"IEF": 0.5}, 100_000, {"IEF": 999}, {}, prices) == []  # $50
