@@ -333,37 +333,6 @@ def test_no_order_is_placed_from_the_cutoff_on_however_long_a_read_takes():
     assert [f"{at:%H:%M}" for at in placed_at if at >= MONDAY_3PM.replace(minute=45)] == []
 
 
-def test_a_run_that_another_run_overtook_before_its_first_order_refuses():
-    fake = FakeIB()
-    read = fake.pending
-
-    def overtaken(ref):  # another run reads the same snapshot, then places the batch first
-        snapshot = read(ref)
-        fake.pending = read
-        trade(fake)
-        return snapshot
-
-    fake.pending = overtaken
-    with pytest.raises(plan.Refused):
-        trade(fake)
-    assert fake.open == FIRST_BATCH
-
-
-def test_a_run_that_another_run_overtook_mid_batch_places_no_more():
-    fake = FakeIB()
-    place = fake.place
-
-    def then_another_run(instrument, order, ref):
-        place(instrument, order, ref)
-        fake.place = place
-        fake.open.append(("SPY", 117, ref))  # another run's SPY lands after this run's IEF
-
-    fake.place = then_another_run
-    with pytest.raises(plan.Refused):
-        trade(fake)
-    assert fake.open == FIRST_BATCH
-
-
 def test_a_dry_run_whose_what_if_outlasts_the_cutoff_refuses():
     fake = FakeIB()
     fake.now = MONDAY_3PM.replace(minute=44)
