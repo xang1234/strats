@@ -5,7 +5,9 @@ Gate 1 reproduces every claim within tolerance on the claims window (spec.gate_1
 after the freeze date with the spec's signal_lag. It runs once per freeze date, so its first line
 for that date decides, and an edit that keeps the freeze date (any edit to a published paper)
 cannot buy a second try. A line counts only while its spec_sha matches the strategy file and its
-frozen_at matches the current freeze date, so any edit to the file voids its gates.
+frozen_at matches the current freeze date, so any edit to the file voids its gates. Before scoring,
+a gate replays sessions in its window the way the executor runs on their mornings, and refuses when
+those rows differ from full history's: live would trade rows the gate never scored.
 """
 
 import hashlib
@@ -19,6 +21,7 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
+import numpy as np
 import pandas as pd
 
 from strats import backtest
@@ -120,6 +123,45 @@ def _require_coverage(window: pd.DataFrame, spec: Spec) -> None:
         )
 
 
+def rows_known(strategy: ModuleType, prices: pd.DataFrame, session) -> pd.DataFrame:
+    """The strategy's rows through prices' last close, on the morning of session.
+
+    The strategy runs on prices plus session's date with no close yet: the price row backtest.run
+    fills a signal_lag 1 row at. A rule that needs the next session's date to know a period ended,
+    like GTAA's month end before Memorial Day, then emits the row the backtest fills today.
+    """
+    dates = prices.index.append(pd.DatetimeIndex([session]))
+    return strategy.weights(prices.reindex(dates)).loc[: prices.index[-1]]
+
+
+def _require_stable_rows(
+    strategy: ModuleType, prices: pd.DataFrame, window: pd.DataFrame, rows: pd.DataFrame
+) -> None:
+    """Refuse unless each sampled morning run in window emits the rows full history does through
+    the close before it. Live trades the morning run's rows and the gate scores full history's, so
+    a row that changes, appears or vanishes once later closes arrive (a provisional current-month
+    row, a lookahead, a rule that rewrites older rows) would trade what the gate never scored."""
+    sessions = window.index[1:]  # each needs a close before it
+    # ponytail: every session of the window's last month, where a monthly rule shows its month-end
+    # row and the mornings that must not have one, plus 16 spread across the window for rules that
+    # rewrite older rows: at most 39 weights() runs, about 4 s for a 100 ms strategy. A row that
+    # changes only between samples still passes; replay every session if one slips through.
+    for session in sessions[-23:].union(sessions[:: max(1, len(sessions) // 16)]):
+        before = prices.loc[prices.index < session]
+        live, scored = rows_known(strategy, before, session), rows.loc[: before.index[-1]]
+        dates, columns = live.index.union(scored.index), live.columns.union(scored.columns)
+        a, b = (f.reindex(index=dates, columns=columns).fillna(0.0) for f in (live, scored))
+        differ = ~np.isclose(a.to_numpy(float), b.to_numpy(float)).all(axis=1)
+        differ |= dates.isin(live.index) != dates.isin(scored.index)  # a row is a rebalance
+        if differ.any():
+            raise GateRefused(
+                f"the run on the morning of {session:%F} emits other rows through "
+                f"{before.index[-1]:%F} than full history does, on "
+                f"{', '.join(f'{d:%F}' for d in dates[differ][:5])}, so live would trade rows this "
+                "gate never scored. A row must not change, appear or vanish once later closes arrive."
+            )
+
+
 def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dict:
     """Run one gate, append its ledger line, and return the line."""
     if gate not in GATES:
@@ -168,7 +210,9 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
         )
 
     try:
-        result = backtest.run(strategy.weights(prices), window, spec.cost_bps, lag)
+        rows = strategy.weights(prices)
+        result = backtest.run(rows, window, spec.cost_bps, lag)  # rejects unsorted rows first
+        _require_stable_rows(strategy, prices, window, rows)
     except ValueError as invalid:
         raise GateRefused(f"backtest rejected {spec.id}: {invalid}") from invalid
     metrics = {m: float(getattr(result, m)) for m in backtest.METRICS}

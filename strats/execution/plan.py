@@ -115,7 +115,7 @@ def target(
     """Blend (share, universe, weights, closes, before) books into one target.
 
     closes ends at yesterday, so today is the bar after closes[-1]. weights is the strategy's rows
-    from a run on closes with today's date appended unpriced (cli._rows_known), and before the
+    from a run on closes with today's date appended unpriced (gates.rows_known), and before the
     same for yesterday: what yesterday's run saw. A sleeve's latest row dated on or before
     closes[-1] is in force, and it fills today when it is new, dated after every row `before`
     holds. That is backtest.run's signal_lag 1 fill, and a row a strategy emits a bar late still
