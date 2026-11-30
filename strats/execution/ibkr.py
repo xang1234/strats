@@ -219,13 +219,13 @@ class IBKR:
                 timeout=30,
                 raiseSyncErrors=True,  # a startup sync that timed out raises, not half a cache
             )
-        except (ConnectionError, TimeoutError) as failed:
+        except OSError as failed:  # TimeoutError and ConnectionError among them
             # ib_async 2.1.0 logs 326, then times out waiting for an API start that never comes.
             if in_use:
                 raise Refused(
                     f"clientId {CLIENT_ID} is in use: another strats run is connected; {in_use[0]}"
                 ) from failed
-            raise
+            raise Refused(f"cannot connect to TWS: {failed!r}") from failed
         accounts = self.ib.managedAccounts()
         if len(accounts) != 1:
             self.ib.disconnect()
