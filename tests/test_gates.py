@@ -671,6 +671,26 @@ def test_trade_orders_come_from_the_bytes_the_gates_passed(repo, tmp_path, monke
     assert fake.open == [("AAA", 500, REF)]  # 0.5 of 100,000 at 100, as the gated file says
 
 
+def test_trade_refuses_a_sleeve_whose_gated_file_now_has_another_id(repo, tmp_path, monkeypatch):
+    path = write(repo)
+    stale = load_strategy(path)  # discover() imported id "dummy"
+    write(repo, id="renamed")  # then the file became another strategy, whose gates pass
+    commit(repo, "2016-06-01")
+    passed = {"spec_sha": gates.spec_sha(path), "frozen_at": "2016-06-01", "passed": True}
+    (repo / "ledger").mkdir()
+    (repo / "ledger" / "renamed.jsonl").write_text(
+        "".join(json.dumps({"gate": n, **passed}) + "\n" for n in gates.GATES)
+    )
+    monkeypatch.chdir(tmp_path)
+    write_trade_config(tmp_path, {"dummy": 1.0}, ["AAA"])
+    monkeypatch.setattr(cli, "discover", lambda: {"dummy": stale})
+    frame = pd.DataFrame({"AAA": 100.0}, index=pd.date_range(end="2026-11-27", periods=5))
+    fake = FakeIB()
+
+    assert strats_trade(monkeypatch, fake, lambda symbols, start, end: frame) == 2
+    assert fake.open == []
+
+
 def test_an_untracked_strategy_refuses_when_git_hides_untracked_files(repo):
     git(repo, "config", "status.showUntrackedFiles", "no")
     commit(repo, "2016-06-01")
