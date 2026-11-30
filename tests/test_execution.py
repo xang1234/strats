@@ -13,6 +13,7 @@ from strats import cli, data, gates
 from strats.execution import ibkr, plan
 from strats.execution.plan import Order
 from strats.spec import Spec
+from strats.strategies import faber_gtaa
 
 PRICES = {"SPY": 500.0, "IEF": 100.0}
 CLOSES = pd.DatetimeIndex(["2026-11-24", "2026-11-25", "2026-11-27"])  # Thanksgiving skipped
@@ -723,6 +724,37 @@ def test_a_row_a_strategy_emits_a_bar_late_still_fills_once():
     next_day = days.append(pd.DatetimeIndex(["2027-06-02"]))
     again = plan.target([(1.0, ("SPY", "IEF"), weights, next_day, weights)])
     assert not again.fills_today
+
+
+def test_gtaa_sells_a_holiday_month_end_at_the_close_the_backtest_does(tmp_path, monkeypatch):
+    """Memorial Day 2027-05-31 ends May, so May's last close is 05-28, and backtest.run fills
+    May's row at the next price row, 06-01. The 06-01 run must place it and the 06-02 run none."""
+    days = pd.bdate_range("2026-06-01", "2027-06-01").difference(pd.DatetimeIndex(["2027-05-31"]))
+    closes = pd.Series(range(100, 100 + len(days)), index=days, dtype=float)
+    closes["2027-05-28"] = 100.0  # May ends below its 10-month average, so May's row is all cash
+    frame = pd.DataFrame({s: closes for s in faber_gtaa.SPEC.universe})
+    monkeypatch.chdir(tmp_path)
+    write_trade_config(tmp_path, {"faber-gtaa": 1.0}, faber_gtaa.SPEC.universe)
+    monkeypatch.setattr(cli, "discover", lambda: {"faber-gtaa": faber_gtaa})
+    monkeypatch.setattr(gates, "validated", lambda strategy: (2, strategy))
+
+    def through(day):
+        return lambda symbols, start, end: frame.loc[: pd.Timestamp(day), list(symbols)]
+
+    placed = {}
+    for today, previous in [
+        (date(2027, 6, 1), date(2027, 5, 28)),
+        (date(2027, 6, 2), date(2027, 6, 1)),
+    ]:
+        fake = FakeIB()
+        fake.held, fake.previous = {"SPY": 20}, previous  # deployed, so only a fill day trades
+        at = datetime.combine(today, time(15), NY)
+        assert strats_trade(monkeypatch, fake, through(previous), at) == 0
+        placed[today] = fake.open
+    assert placed == {
+        date(2027, 6, 1): [("SPY", -20, "strats-paper-2027-06-01")],
+        date(2027, 6, 2): [],
+    }
 
 
 def test_a_transient_validation_error_is_waited_out(tws):
