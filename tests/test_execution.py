@@ -315,6 +315,14 @@ def test_off_a_fill_day_a_deployed_account_is_left_alone():
     assert fake.open == []
 
 
+def test_off_a_fill_day_pending_sells_the_holding_cannot_cover_refuse():
+    fake = FakeIB()
+    fake.held, fake.open = {"SPY": 20}, [("SPY", -21, REF)]
+    with pytest.raises(plan.Refused):
+        trade(fake, target=dataclasses.replace(TARGET, fills_today=False))
+    assert fake.open == [("SPY", -21, REF)]
+
+
 @pytest.mark.parametrize(
     "hour, minute, close, refused",
     [
