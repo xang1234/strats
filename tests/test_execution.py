@@ -647,6 +647,11 @@ class FakeTWS:
         if raiseSyncErrors and self.sync_errors:
             raise ConnectionError(self.sync_errors)
         self.client_id = clientId
+        for t in self.trades:  # a new connection's sync reports the contract TWS resolved
+            c = t.contract
+            t.contract = types.SimpleNamespace(
+                **{**vars(c), "conId": listing(c.symbol, c.secType, c.currency)}
+            )
 
     def managedAccounts(self):
         return self.accounts
@@ -671,9 +676,8 @@ class FakeTWS:
         return self.state
 
     def reqContractDetails(self, contract):
-        resolved = types.SimpleNamespace(
-            conId=listing(contract.symbol, contract.secType, contract.currency)
-        )
+        conId = listing(contract.symbol, contract.secType, contract.currency)
+        resolved = types.SimpleNamespace(**vars(contract), conId=conId)
         return [types.SimpleNamespace(**vars(d), contract=resolved) for d in self.details]
 
     def reqHistoricalSchedule(self, contract, numDays, endDateTime="", useRTH=True):
@@ -682,10 +686,9 @@ class FakeTWS:
 
     def placeOrder(self, contract, order):
         status = getattr(self, "first_status", "PendingSubmit")
-        # The next connection's sync reports the contract TWS resolved, with its conId.
-        resolved = listing(contract.symbol, contract.secType, contract.currency)
+        # ib_async keeps the contract placeOrder was given on this connection's trades.
         self.trade = types.SimpleNamespace(
-            contract=types.SimpleNamespace(**vars(contract), conId=resolved),
+            contract=types.SimpleNamespace(**{"conId": 0, **vars(contract)}),
             order=order,
             orderStatus=types.SimpleNamespace(status=status, filled=0),
         )
@@ -1029,3 +1032,41 @@ def test_a_dry_run_on_another_day_than_the_runs_refuses():
     tuesday = date(2026, 12, 1)
     with pytest.raises(plan.Refused):
         ibkr.run(fake, "paper", TARGET, INSTRUMENTS, CLOSE_FRAME, tuesday, lambda: fake.now, True)
+
+
+@pytest.mark.parametrize("status", ["PendingSubmit", "PendingCancel", "ApiPending"])
+def test_an_order_tws_has_not_accepted_or_is_cancelling_refuses(status):
+    """Only an order TWS holds for the close funds or fills the plan."""
+    symbols = {listing("SPY"): "SPY"}
+    with pytest.raises(plan.Refused):
+        ibkr.pending_quantities([ib_trade("SPY", -200, REF, status=status)], REF, symbols)
+
+
+def test_a_sell_cancelled_while_the_batch_goes_in_stops_the_buys_it_funds():
+    fake = FakeIB()
+    fake.cash_value, fake.held = 0.0, {"SPY": 100, "IEF": 500}  # 50,000 each
+    place = fake.place
+
+    def cancel_the_first_sell_on_the_second(instrument, order, ref):
+        place(instrument, order, ref)
+        if len(fake.open) == 2:
+            del fake.open[0]
+
+    fake.place = cancel_the_first_sell_on_the_second
+    target = dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.0, "IEF": 0.0, "EFA": 0.98}))
+    instruments = {**INSTRUMENTS, "EFA": plan.Instrument("EFA", "ARCA")}
+    closes = pd.DataFrame([{**PRICES, "EFA": 100.0}], index=[FRIDAY])
+    with pytest.raises(plan.Refused):
+        trade(
+            fake,
+            target=dataclasses.replace(target, universe=frozenset(instruments)),
+            instruments=instruments,
+            closes=closes,
+        )
+    assert [s for s, q, _ in fake.open if q > 0] == []
+
+
+def test_the_plan_does_not_depend_on_the_order_sleeves_are_listed():
+    first = plan.sleeves({"sleeves": {"a": 0.01, "b": 0.02, "c": 0.29}})
+    second = plan.sleeves({"sleeves": {"a": 0.01, "c": 0.29, "b": 0.02}})
+    assert first == second
