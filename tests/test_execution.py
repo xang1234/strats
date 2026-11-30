@@ -387,38 +387,46 @@ def test_orders_reach_ibkr_as_tagged_market_on_close_day_orders():
     }
 
 
+def write_trade_config(root, sleeves, symbols):
+    """portfolios/paper.toml with these sleeve shares, and instruments.toml with these symbols."""
+    (root / "portfolios").mkdir()
+    (root / "portfolios" / "paper.toml").write_text(
+        "[sleeves]\n" + "".join(f'"{s}" = {share}\n' for s, share in sleeves.items())
+    )
+    (root / "instruments.toml").write_text(
+        "".join(f'["{s}"]\nprimary_exchange = "ARCA"\n' for s in symbols)
+    )
+
+
+def strats_trade(monkeypatch, fake, load, at=MONDAY_3PM, dry_run=False):
+    """`strats trade --portfolio paper` on fake, with data.load as load and the clock stopped at
+    at, so the result never depends on when the test runs."""
+    monkeypatch.setattr(data, "load", load)
+    monkeypatch.setattr(ibkr, "IBKR", lambda: fake)
+    monkeypatch.setattr(cli, "datetime", types.SimpleNamespace(now=at.astimezone))
+    return cli.main(["trade", "--portfolio", "paper", *["--dry-run"] * dry_run])
+
+
 def test_trade_command_sends_gated_sleeves_to_the_broker(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "portfolios").mkdir()
-    (tmp_path / "portfolios" / "paper.toml").write_text("[sleeves]\ngood = 0.5\nlag0 = 0.5\n")
-    (tmp_path / "instruments.toml").write_text(
-        '[SPY]\nprimary_exchange = "ARCA"\nmoc_cutoff = 23:59:59\n'
-        '[IEF]\nprimary_exchange = "NASDAQ"\nmoc_cutoff = 23:59:59\n'
-    )
+    write_trade_config(tmp_path, {"good": 0.5, "lag0": 0.5}, ["SPY", "IEF"])
     good = strategy()
-    good.weights = lambda prices: pd.DataFrame({"SPY": [1.0]}, index=prices.index[-1:])
+    good.weights = lambda prices: pd.DataFrame({"SPY": 1.0}, index=prices.index)
     monkeypatch.setattr(cli, "discover", lambda: {"good": good, "lag0": strategy(signal_lag=0)})
     monkeypatch.setattr(gates, "highest_valid_gate", lambda strategy: 2)
-    yesterday = pd.Timestamp.now(NY).tz_localize(None).normalize() - pd.Timedelta(days=1)
 
     def load(symbols, start, end):
-        days = pd.date_range(end=yesterday, periods=5)
+        days = pd.date_range(end=FRIDAY, periods=5)
         return pd.DataFrame({s: PRICES[s] for s in symbols}, index=days)
 
-    monkeypatch.setattr(data, "load", load)
     fake = FakeIB()
-    fake.previous = yesterday.date()
-    fake.session_close = lambda instrument, today: datetime.combine(today, time.max, NY)
-    monkeypatch.setattr(ibkr, "IBKR", lambda: fake)
-    ref = ibkr.order_ref("paper", datetime.now(NY).date())
-
-    assert cli.main(["trade", "--portfolio", "paper", "--dry-run"]) == 0
+    assert strats_trade(monkeypatch, fake, load, dry_run=True) == 0
     assert fake.open == []
     assert "lag0: not traded" in capsys.readouterr().out
-    assert cli.main(["trade", "--portfolio", "paper"]) == 0
-    assert fake.open == [("SPY", 100, ref)]  # 0.5 of 100,000 at 500
+    assert strats_trade(monkeypatch, fake, load) == 0
+    assert fake.open == [("SPY", 100, REF)]  # 0.5 of 100,000 at 500
     fake.account_id = "U1234567"
-    assert cli.main(["trade", "--portfolio", "paper"]) == 2
+    assert strats_trade(monkeypatch, fake, load) == 2
 
 
 def test_no_eligible_sleeve_never_trades_so_holdings_are_not_sold():
