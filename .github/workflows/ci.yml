@@ -10,6 +10,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - run: .github/ledger-append-only.sh ${{ github.event_name == 'push' && github.event.before || '' }}
       - uses: astral-sh/setup-uv@v5
       - run: uv python install 3.12
       - run: uv sync --python 3.12
