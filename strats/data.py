@@ -1,8 +1,9 @@
-"""Total-return adjusted daily closes, cached as Parquet, checked at the boundary."""
+"""Daily closes, total-return adjusted or official, cached as Parquet, checked at the boundary."""
 
 import os
 from collections.abc import Callable, Iterable
 from datetime import date, timedelta
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -27,15 +28,16 @@ class DataIntegrityError(ValueError):
     """Prices failed a check that every backtest relies on."""
 
 
-def _yfinance(symbol: str, start: date, end: date) -> pd.Series:
-    """Yahoo closes adjusted for splits and dividends, `end` inclusive.
+def _yfinance(symbol: str, start: date, end: date, adjust: bool = True) -> pd.Series:
+    """Yahoo closes adjusted for splits and dividends, `end` inclusive. With adjust False, the
+    official close, adjusted for splits only: the price a fill at that close saw.
 
     Yahoo publishes no rate limit. It answers bursts with HTTP 429, so fetch one
     symbol per call and let the cache absorb repeat loads.
     """
     try:
         hist = yf.Ticker(symbol).history(
-            start=start, end=end + timedelta(days=1), auto_adjust=True, raise_errors=True
+            start=start, end=end + timedelta(days=1), auto_adjust=adjust, raise_errors=True
         )
     except YFPricesMissingError:  # no bars in the range, e.g. before the symbol listed
         return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
@@ -44,8 +46,13 @@ def _yfinance(symbol: str, start: date, end: date) -> pd.Series:
     return close
 
 
-# source name -> fetch(symbol, start, end) returning adjusted closes on a DatetimeIndex
-SOURCES: dict[str, Callable[[str, date, date], pd.Series]] = {"yfinance": _yfinance}
+# source name -> fetch(symbol, start, end) returning closes on a DatetimeIndex. Backtests use
+# adjusted closes. A fill is priced against the official close: an adjusted close sits below it by
+# every later dividend, about 34 bps for IEF a month on.
+SOURCES: dict[str, Callable[[str, date, date], pd.Series]] = {
+    "yfinance": _yfinance,
+    "yfinance-close": partial(_yfinance, adjust=False),
+}
 
 
 def load(

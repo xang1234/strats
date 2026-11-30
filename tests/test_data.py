@@ -243,3 +243,21 @@ def test_yahoo_with_no_bars_in_range_is_a_data_error_not_a_crash(monkeypatch, tm
     monkeypatch.setattr(data.yf, "Ticker", NoBars)
     with pytest.raises(data.DataIntegrityError, match="returned no prices"):
         data.load(["DBC"], "2005-01-01", "2005-12-30", cache_dir=tmp_path)
+
+
+def test_the_official_close_source_skips_the_dividend_adjustment(monkeypatch, tmp_path):
+    """IEF paid 0.311 on 2026-11-02: Yahoo's adjusted close for 10-30 is 91.449, its close 91.76."""
+
+    class Yahoo:
+        def __init__(self, symbol):
+            pass
+
+        def history(self, start, end, auto_adjust, raise_errors):
+            days = pd.DatetimeIndex(["2026-10-30", "2026-11-02"], tz="America/New_York")
+            return pd.DataFrame({"Close": [91.449 if auto_adjust else 91.76, 91.5]}, index=days)
+
+    monkeypatch.setattr(data.yf, "Ticker", Yahoo)
+    days = ("2026-10-30", "2026-11-02")
+    official = data.load(["IEF"], *days, source="yfinance-close", cache_dir=tmp_path)
+    assert official["IEF"].tolist() == [91.76, 91.5]
+    assert data.load(["IEF"], *days, cache_dir=tmp_path)["IEF"].tolist() == [91.449, 91.5]

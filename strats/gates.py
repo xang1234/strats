@@ -8,6 +8,8 @@ cannot buy a second try. A line counts only while its spec_sha matches the strat
 frozen_at matches the current freeze date, so any edit to the file voids its gates. Before scoring,
 a gate replays sessions in its window the way the executor runs on their mornings, and refuses when
 those rows differ from full history's: live would trade rows the gate never scored.
+Gate 3 lines come from `strats report` (strats.execution.report): realised fill cost at or below
+the spec's cost_bps. Like gate 1, the latest line at the current spec_sha decides.
 """
 
 import hashlib
@@ -82,6 +84,21 @@ def _ledger_lines(ledger: Path) -> list[dict]:
     if not ledger.exists():
         return []
     return [json.loads(raw) for raw in ledger.read_text().splitlines() if raw.strip()]
+
+
+def _append(ledger: Path, line: dict) -> None:
+    ledger.parent.mkdir(exist_ok=True)
+    with ledger.open("a") as f:
+        f.write(json.dumps(line, allow_nan=False) + "\n")
+
+
+def _require_committed(path: Path) -> None:
+    """Refuse unless the strategy file and every tracked file outside ledger/ match HEAD, so the
+    recorded commit reproduces the result."""
+    if _uncommitted(path):
+        raise GateRefused(f"{path.name} is untracked or has uncommitted changes; commit it first")
+    if dirty := _git(path, "status", "--porcelain", "-uno", "--", ":(top)", ":(top,exclude)ledger"):
+        raise GateRefused(f"tracked files have uncommitted changes; commit them first:\n{dirty}")
 
 
 def _load_exact(strategy: ModuleType, source: bytes) -> ModuleType:
@@ -175,11 +192,7 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
     if load is None:
         from strats.data import load  # deferred so callers that inject prices never need it
     path = Path(strategy.__file__)
-    if _uncommitted(path):
-        raise GateRefused(f"{path.name} is untracked or has uncommitted changes; commit it first")
-    # The result must be reproducible from the recorded commit; only the ledger may differ.
-    if dirty := _git(path, "status", "--porcelain", "-uno", "--", ":(top)", ":(top,exclude)ledger"):
-        raise GateRefused(f"tracked files have uncommitted changes; commit them first:\n{dirty}")
+    _require_committed(path)
     source = path.read_bytes()
     strategy = _load_exact(strategy, source)
     spec, sha = strategy.SPEC, hashlib.sha256(source).hexdigest()
@@ -234,9 +247,34 @@ def run_gate(strategy: ModuleType, gate: int, load: Loader | None = None) -> dic
         "metrics": metrics,
         "passed": passed,
     }
-    ledger.parent.mkdir(exist_ok=True)
-    with ledger.open("a") as f:
-        f.write(json.dumps(line, allow_nan=False) + "\n")
+    _append(ledger, line)
+    return line
+
+
+def record_gate_3(strategy: ModuleType, metrics: dict, passed: bool) -> dict | None:
+    """Append a gate 3 line for the strategy file as committed and return it. Returns None when the
+    latest gate 3 line at its spec_sha and freeze date holds these metrics and verdict, so a rerun
+    on the same fills appends nothing. Refuses like run_gate while files are uncommitted."""
+    path = Path(strategy.__file__)
+    _require_committed(path)
+    spec, sha = strategy.SPEC, spec_sha(path)
+    frozen, ledger = freeze_date(spec, path).isoformat(), ledger_path(spec, path)
+    same = [
+        (line["metrics"], line["passed"])
+        for line in _ledger_lines(ledger)
+        if (line["gate"], line["spec_sha"], line["frozen_at"]) == (3, sha, frozen)
+    ]
+    if same and same[-1] == (metrics, passed):
+        return None
+    line = {
+        "gate": 3,
+        "spec_sha": sha,
+        "commit": _git(path, "rev-parse", "HEAD"),
+        "frozen_at": frozen,
+        "metrics": metrics,
+        "passed": passed,
+    }
+    _append(ledger, line)
     return line
 
 

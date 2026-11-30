@@ -113,24 +113,6 @@ class Prices:
         return self.frame.loc[rows, list(symbols)]
 
 
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    for key, value in {
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "test",
-        "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "test",
-        "GIT_COMMITTER_EMAIL": "test@example.com",
-    }.items():
-        monkeypatch.setenv(key, value)
-    root = tmp_path / "research"
-    root.mkdir()
-    git(root, "init", "-q")
-    (root / ".gitignore").write_text("__pycache__/\n")
-    return root
-
-
 def git(root, *args, when=None, authored=None, check=True):
     env = dict(os.environ)
     if when:

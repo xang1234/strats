@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fail if a ledger/*.jsonl at the base commit is gone from HEAD or no longer starts with its old bytes.
+# Fail if a .jsonl under ledger/ (fills/ included) at the base commit is gone from HEAD or no longer starts with its old bytes.
 # Base is $1, else the merge base with origin/main. All-zero $1 (main created) or base == HEAD skips;
 # no base skips locally and fails in CI.
 # ponytail: checks the base against the tip only. An edit undone within one push passes, and a commit
@@ -19,7 +19,7 @@ if [ "$base" = "$(git rev-parse HEAD)" ]; then
 fi
 listing=$(mktemp)
 trap 'rm -f "$listing"' EXIT
-git ls-tree -z --name-only "$base" ledger/ > "$listing"  # a failed read stops here, under set -e
+git ls-tree -r -z --name-only "$base" ledger/ > "$listing"  # a failed read stops here, under set -e
 bad=0
 while IFS= read -r -d '' f; do
   case $f in *.jsonl) ;; *) continue ;; esac
