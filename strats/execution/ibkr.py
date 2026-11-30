@@ -128,21 +128,26 @@ def pending_quantities(trades: Iterable, ref: str) -> dict[str, float]:
 
     Raises Refused when a live order has any other orderRef, empty included: TWS reports orders
     from other clients, manual orders and some orders after a restart with no ref, and strats
-    cannot net what it cannot attribute.
+    cannot net what it cannot attribute. Also raises when one symbol has unfilled buys and sells,
+    so each value is one direction's gross shares and pending sells never hide behind buys.
     """
     out: dict[str, float] = {}
-    foreign = []
+    foreign, both_ways = [], set()
     for t in trades:
         if t.orderStatus.status in DONE:
             continue
         if t.order.orderRef != ref:
             foreign.append(f"{t.order.action} {t.contract.symbol} ref {t.order.orderRef!r}")
             continue
-        left = t.order.totalQuantity - t.orderStatus.filled
         sign = 1 if t.order.action == "BUY" else -1
-        out[t.contract.symbol] = out.get(t.contract.symbol, 0) + sign * left
+        left = sign * (t.order.totalQuantity - t.orderStatus.filled)
+        if out.get(t.contract.symbol, 0) * left < 0:
+            both_ways.add(t.contract.symbol)
+        out[t.contract.symbol] = out.get(t.contract.symbol, 0) + left
     if foreign:
         raise Refused(f"open orders not placed by this run's ref {ref}: {foreign}; cancel them")
+    if both_ways:
+        raise Refused(f"{sorted(both_ways)} have pending buys and sells; cancel one side in TWS")
     return out
 
 
