@@ -431,6 +431,9 @@ PROVISIONAL = """\
     return pd.DataFrame(1.0, index=month_ends, columns=prices.columns)"""
 LOOKAHEAD = "    return (prices.shift(-1) > prices).astype(float)"  # tomorrow's close
 REWRITES = "    return prices / prices.max()"  # every row moves when a new high arrives
+JUMP_LOOKAHEAD = (
+    "    return (~prices.shift(-1).div(prices).gt(1.1)).astype(float)"  # cash before a jump
+)
 
 
 @pytest.mark.parametrize(
@@ -445,6 +448,29 @@ def test_a_gate_refuses_rows_that_change_once_later_closes_arrive(repo, monkeypa
     assert cli.main(["gate", "dummy", "--gate", "1"]) == 2
     assert cli.main(["gate", "dummy", "--gate", "2"]) == 2
     assert ledger_lines(repo) == []
+
+
+def test_a_gate_refuses_a_lookahead_that_changes_one_row_in_the_whole_window(repo, monkeypatch):
+    """A rule that peeks at tomorrow only before a 15% jump differs on one morning; sampling
+    mornings would miss it unless that morning happened to be sampled."""
+    path = write(repo, tolerance={"cagr": 1.0}, weights=JUMP_LOOKAHEAD)
+    commit(repo, "2016-06-01")
+    monkeypatch.setattr(cli, "discover", lambda: {"dummy": load_strategy(path)})
+    prices = synthetic_prices()
+    window = prices.loc[slice(*IN_SAMPLE)]
+    for day in window.index[40:400:37]:  # one shock per run
+        shocked = prices.copy()
+        shocked.loc[day, "AAA"] *= 1.15
+        monkeypatch.setitem(sys.modules, "strats.data", types.SimpleNamespace(load=Prices(shocked)))
+        assert cli.main(["gate", "dummy", "--gate", "1"]) == 2, day
+    assert ledger_lines(repo) == []
+
+
+def test_rows_equal_to_a_billionth_count_as_the_same_row():
+    rows = pd.DataFrame({"AAA": [0.8]}, index=pd.DatetimeIndex(["2016-01-04"]))
+    moved = rows + 5e-6  # 0.800005: 2 shares at 10m NAV and $20 a share
+    assert gates._rows_differ(rows, rows + 1e-12).sum() == 0
+    assert gates._rows_differ(rows, moved).sum() == 1
 
 
 def test_the_monthly_template_passes_the_row_check(repo):
