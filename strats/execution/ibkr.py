@@ -22,6 +22,10 @@ EARLY_CLOSE_MARGIN = timedelta(minutes=15)  # how long before an early close MOC
 DONE = frozenset({"Filled", "Cancelled", "ApiCancelled", "Inactive"})  # ib_async DoneStates
 ACCEPTED = frozenset({"PreSubmitted", "Submitted"})  # TWS holds the order for the close
 ACK_SECONDS = 10  # how long TWS has to accept each placed order
+# ponytail: TWS takes one connection per clientId, so one fixed id lets one run connect at a time
+# and TWS is the lock. Every run on one TWS shares it, whatever its portfolio.
+CLIENT_ID = 1
+CLIENT_ID_IN_USE = 326  # the TWS error for a second connection on a clientId
 UNSET_DOUBLE = sys.float_info.max  # ib_async.util.UNSET_DOUBLE: IBKR sent no value
 
 
@@ -193,13 +197,28 @@ class IBKR:
         self.ib = ib_async.IB()
         self.ib.RaiseRequestErrors = True  # a failed request raises instead of returning []
         self.ib.RequestTimeout = 30
-        self.ib.connect(
-            os.environ.get("STRATS_IB_HOST", "127.0.0.1"),
-            int(os.environ.get("STRATS_IB_PORT", "7497")),  # TWS paper
-            clientId=int(os.environ.get("STRATS_IB_CLIENT_ID", "1")),
-            timeout=30,
-            raiseSyncErrors=True,  # a startup sync that timed out raises, not half a cache
-        )
+        in_use = []
+
+        def on_error(req_id, code, message, *_):
+            if code == CLIENT_ID_IN_USE:
+                in_use.append(message)
+
+        self.ib.errorEvent += on_error
+        try:
+            self.ib.connect(
+                os.environ.get("STRATS_IB_HOST", "127.0.0.1"),
+                int(os.environ.get("STRATS_IB_PORT", "7497")),  # TWS paper
+                clientId=CLIENT_ID,
+                timeout=30,
+                raiseSyncErrors=True,  # a startup sync that timed out raises, not half a cache
+            )
+        except (ConnectionError, TimeoutError) as failed:
+            # ib_async 2.1.0 logs 326, then times out waiting for an API start that never comes.
+            if in_use:
+                raise Refused(
+                    f"clientId {CLIENT_ID} is in use: another strats run is connected; {in_use[0]}"
+                ) from failed
+            raise
         accounts = self.ib.managedAccounts()
         if len(accounts) != 1:
             self.ib.disconnect()
