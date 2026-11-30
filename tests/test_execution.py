@@ -1173,3 +1173,16 @@ def test_a_refusal_mid_batch_names_the_orders_already_placed():
         )
     assert "Order(symbol='IEF', quantity=-500)" in str(refused.value)
     assert "Order(symbol='SPY', quantity=-100)" in str(refused.value)
+
+
+def test_cash_reads_the_ledger_prefixed_tag_new_tws_logins_send(tws):
+    tws.values = [types.SimpleNamespace(tag="$LEDGER-CashBalance", value="100000", currency="USD")]
+    assert ibkr.IBKR().cash() == 100_000.0
+
+
+def test_cash_from_an_account_that_is_resetting_refuses(tws):
+    """IBKR: values sent while AccountReady is false can be stale."""
+    ready = types.SimpleNamespace(tag="AccountReady", value="false", currency="")
+    tws.values = [cash_balance("100000"), ready]
+    with pytest.raises(plan.Refused):
+        ibkr.IBKR().cash()
