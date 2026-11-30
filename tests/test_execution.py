@@ -1,5 +1,7 @@
 import contextlib
 import dataclasses
+import os
+import subprocess
 import sys
 import tomllib
 import types
@@ -981,3 +983,49 @@ def test_a_transient_validation_error_is_waited_out(tws):
     tws.first_status = "ValidationError"
     tws.status = "PreSubmitted"
     ibkr.IBKR().place(INSTRUMENTS["SPY"], Order("SPY", 10), REF)
+
+
+def test_the_plan_is_the_same_under_every_hash_seed():
+    """A rerun is a new process, and a plan that changed with set order would refuse its own
+    pending orders. 0.2 of 76,380 at 37.24 sits near a whole share of DBC."""
+    script = (
+        "import pandas as pd; from strats.execution import plan\n"
+        "p = pd.Series({'SPY': 715.98, 'IEF': 109.41, 'EFA': 84.41, 'VNQ': 92.54, 'DBC': 37.24})\n"
+        "print(plan.orders(pd.Series(0.2, index=p.index), 76380.0, {}, {}, p))\n"
+    )
+    plans = {
+        subprocess.run(
+            [sys.executable, "-c", script],
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in range(4)
+    }
+    assert len(plans) == 1, plans
+
+
+def test_a_pending_sell_cancelled_before_the_buys_go_in_refuses():
+    """Today's buys spend the proceeds of a pending sell, so a sell TWS cancels during preflight
+    leaves them unfunded."""
+    fake = FakeIB()
+    fake.cash_value, fake.held = 0.0, {"SPY": 200}
+    fake.open = [("SPY", -200, REF)]
+    check = fake.what_if
+
+    def cancel_the_sell(instrument, order):
+        fake.open = []
+        return check(instrument, order)
+
+    fake.what_if = cancel_the_sell
+    with pytest.raises(plan.Refused):
+        trade(fake, target=dataclasses.replace(TARGET, weights=pd.Series({"IEF": 1.0})))
+    assert fake.open == []
+
+
+def test_a_dry_run_on_another_day_than_the_runs_refuses():
+    fake = FakeIB()
+    tuesday = date(2026, 12, 1)
+    with pytest.raises(plan.Refused):
+        ibkr.run(fake, "paper", TARGET, INSTRUMENTS, CLOSE_FRAME, tuesday, lambda: fake.now, True)
