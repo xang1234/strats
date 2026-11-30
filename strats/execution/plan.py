@@ -114,8 +114,14 @@ def eligible(
 
 def target(
     books: Iterable[tuple[float, Iterable[str], pd.DataFrame, pd.DatetimeIndex, pd.DataFrame]],
+    benched: Iterable[Iterable[str]] = (),
 ) -> Target:
     """Blend (share, universe, weights, closes, before) books into one target.
+
+    benched holds the universes of listed sleeves that may not trade today (eligible's refusals).
+    One that shares no symbol with a book is idle, so hold() keeps what the account holds of it: a
+    lost gate, even from an uncommitted edit, stops a sleeve without selling it. Selling it is a
+    deliberate step: take it out of the portfolio file.
 
     closes ends at yesterday, so today is the bar after closes[-1]. weights is the strategy's rows
     from a run on closes with today's date appended unpriced (gates.rows_known), and before the
@@ -125,7 +131,8 @@ def target(
     fills, one day late, instead of never.
     """
     # ponytail: the account cannot tell apart sleeves that share a symbol, so such a sleeve still
-    # resets to its row whenever any sleeve rebalances. Keep per-sleeve books if that bites.
+    # resets to its row whenever any sleeve rebalances, and a benched one that shares a symbol
+    # still sells. Keep per-sleeve books if that bites.
     books = list(books)
     blended, fills, universe, ends, quiet = pd.Series(dtype=float), False, set(), [], []
     for share, symbols, weights, closes, before in books:
@@ -141,7 +148,11 @@ def target(
         if not new:
             quiet.append(frozenset(symbols))
     shared = {s for i, a in enumerate(books) for b in books[i + 1 :] for s in set(a[1]) & set(b[1])}
-    idle = tuple(u for u in quiet if not u & shared)
+    traded = set().union(*(b[1] for b in books))
+    idle = (
+        *(u for u in quiet if not u & shared),
+        *(u for u in map(frozenset, benched) if not u & traded),
+    )
     # ponytail: long-only and unlevered, so the cash bound in orders() is the whole margin model.
     # Shorts need locate and borrow checks, and leverage needs buys sized from whatIf margin.
     if (blended < 0).any() or blended.sum() > 1 + 1e-9:
@@ -180,8 +191,8 @@ def hold(
     weights = target.weights.copy()
     for universe in target.idle:
         if any(positions.get(s, 0) for s in universe):
-            for s in universe:
-                weights[s] = positions.get(s, 0) * prices[s] / nav
+            for s in universe:  # a benched sleeve's symbols need not be in instruments.toml
+                weights[s] = positions[s] * prices[s] / nav if positions.get(s) else 0.0
     return weights
 
 

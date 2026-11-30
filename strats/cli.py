@@ -75,7 +75,8 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
             # yesterday's run
             before = gates.rows_known(strategy, prices.iloc[:-1], prices.index[-1])
             books.append((sleeve.share, universe, weights, prices.index, before))
-        target = plan.target(books)
+        benched = [registry[s].SPEC.universe for s in skipped if s in registry]
+        target = plan.target(books, benched)
         closes = data.load(tuple(instruments), today - timedelta(days=30), yesterday)
         broker = ibkr.IBKR()
         try:

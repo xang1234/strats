@@ -1219,3 +1219,22 @@ def test_an_idle_sleeve_in_cash_is_deployed_and_triggers_no_trade():
     assert not target.fills_today and len(target.idle) == 2
     assert plan.should_trade(target, {"IEF": 500}) is False
     assert plan.should_trade(target, {}) is True  # IEF's row is not deployed yet
+
+
+def test_run_plans_from_held_weights_so_an_idle_sleeve_keeps_its_drift():
+    monthly = book({"2026-11-25": {"SPY": 1.0}}, 0.6, universe=("SPY",))
+    daily = book({"2026-11-25": {"IEF": 1.0}, "2026-11-27": {"IEF": 0.5}}, 0.4, universe=("IEF",))
+    fake = FakeIB()
+    fake.cash_value, fake.held = 0.0, {"SPY": 132, "IEF": 400}  # SPY drifted to 66% of 106,000
+    assert trade(fake, target=plan.target([monthly, daily])) == [Order("IEF", -188)]
+
+
+def test_a_sleeve_that_loses_its_gate_is_held_not_sold():
+    daily = book({"2026-11-25": {"IEF": 1.0}, "2026-11-27": {"IEF": 1.0}}, 0.2, universe=("IEF",))
+    fake = FakeIB()
+    fake.cash_value, fake.held = 20_000.0, {"SPY": 120, "IEF": 200}  # SPY is the benched sleeve's
+    benched = plan.target([daily], benched=[("SPY", "EFA")])
+    assert Order("SPY", -120) not in trade(fake, target=benched, dry_run=True)
+    # One that shares a symbol with a traded sleeve cannot be told apart, so it still sells.
+    shared = plan.target([daily], benched=[("SPY", "IEF")])
+    assert Order("SPY", -120) in trade(fake, target=shared, dry_run=True)

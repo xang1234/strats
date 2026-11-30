@@ -114,7 +114,9 @@ def _cached(symbol: str, start: pd.Timestamp, end: pd.Timestamp, source: str, ro
         lo, hi = min(lo, lo0), max(hi, hi0)
 
     close = _fetch(source, symbol, lo.date(), hi.date())
-    close.index = pd.DatetimeIndex(close.index).as_unit("us")  # pandas 3 default; Parquet has no "s"
+    close.index = pd.DatetimeIndex(close.index).as_unit(
+        "us"
+    )  # pandas 3 default; Parquet has no "s"
     close = close[close.index <= hi]
     if close.empty:
         raise DataIntegrityError(f"{source} returned no prices for {symbol} {lo:%F}..{hi:%F}")
