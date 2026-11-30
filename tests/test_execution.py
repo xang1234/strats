@@ -503,9 +503,19 @@ def contract_details(zone):
     return types.SimpleNamespace(timeZoneId=zone, liquidSessions=liquid_sessions)
 
 
-def ib_position(symbol, shares, account="DU1", currency="USD", sec_type="STK"):
+def listing(symbol, sec_type="STK", currency="USD"):
+    """A stand-in conId: the fake TWS lists each symbol once per secType and currency."""
+    return f"{symbol}-{sec_type}-{currency}"
+
+
+def ib_position(symbol, shares, account="DU1", currency="USD", sec_type="STK", con_id=None):
     """An ib_async Position as reqPositions returns it."""
-    contract = types.SimpleNamespace(symbol=symbol, secType=sec_type, currency=currency, conId=1)
+    contract = types.SimpleNamespace(
+        symbol=symbol,
+        secType=sec_type,
+        currency=currency,
+        conId=con_id or listing(symbol, sec_type, currency),
+    )
     return types.SimpleNamespace(account=account, contract=contract, position=shares)
 
 
@@ -581,7 +591,10 @@ class FakeTWS:
         return self.state
 
     def reqContractDetails(self, contract):
-        return self.details
+        resolved = types.SimpleNamespace(
+            conId=listing(contract.symbol, contract.secType, contract.currency)
+        )
+        return [types.SimpleNamespace(**vars(d), contract=resolved) for d in self.details]
 
     def reqHistoricalSchedule(self, contract, numDays, endDateTime="", useRTH=True):
         sessions = [types.SimpleNamespace(refDate=d) for d in self.sessions]
@@ -637,7 +650,13 @@ def test_positions_come_from_tws_now_not_the_startup_cache(tws):
 
 
 @pytest.mark.parametrize(
-    "held", [ib_position("SPY", 20, currency="CAD"), ib_position("SPY", 20, sec_type="OPT")]
+    "held",
+    [
+        ib_position("SPY", 20, currency="CAD"),
+        ib_position("SPY", 20, sec_type="OPT"),
+        ib_position("SPY", 20, con_id=222),  # a USD stock too, but not the listing SPY names
+    ],
+    ids=["cad", "option", "other-listing"],
 )
 def test_a_holding_named_like_an_instrument_but_another_contract_refuses(tws, held):
     tws.live = [held]
