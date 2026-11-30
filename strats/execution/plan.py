@@ -166,9 +166,11 @@ def orders(
     CASH_BUFFER of nav. Positions, cash and nav hold still until the close fills, so every run in a
     day makes the same plan and orders only what pending orders lack. pending holds one direction
     per symbol (ibkr.pending_quantities). Raises Refused when an order would go opposite a pending
-    one, which the operator cancels in TWS before a rerun, or when shares held now, less pending
-    sells, would not cover every sell.
+    one, which the operator cancels in TWS before a rerun, or when shares held now would not cover
+    the pending sells, and then every new sell, whatever min_notional drops.
     """
+    if uncovered := {s: q for s, q in pending.items() if q < 0 and positions.get(s, 0) + q < 0}:
+        raise Refused(f"pending sells {uncovered} exceed shares held {dict(positions)}")
 
     def big_enough(batch: dict[str, float]) -> dict[str, int]:
         whole = {s: math.trunc(q) for s, q in batch.items()}
