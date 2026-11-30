@@ -512,6 +512,32 @@ def test_a_sleeve_with_one_close_refuses(tmp_path, monkeypatch):
     assert fake.open == []
 
 
+def test_a_run_across_new_york_midnight_refuses(tmp_path, monkeypatch):
+    """The run reads its date at 23:59 Monday, then every clock, data.load's too, says Tuesday."""
+    monkeypatch.chdir(tmp_path)
+    write_trade_config(tmp_path, {"good": 1.0}, ["SPY", "IEF"])
+    good = strategy(id="good")
+    good.weights = lambda prices: pd.DataFrame({"SPY": 1.0}, index=prices.index)
+    monkeypatch.setattr(cli, "discover", lambda: {"good": good})
+    monkeypatch.setattr(gates, "validated", lambda strategy: (2, strategy))
+    days = CLOSES.append(pd.DatetimeIndex([MONDAY_3PM.date()]))
+    frame = pd.DataFrame([PRICES] * len(days), index=days)
+
+    def load(symbols, start, end):  # data.load, whose yesterday is Monday by now
+        last = min(pd.Timestamp(end), days[-1]) if end else days[-1]
+        return frame.loc[start and pd.Timestamp(start) : last, list(symbols)]
+
+    clock = iter([MONDAY_3PM.replace(hour=23, minute=59)])
+    tuesday = datetime(2026, 12, 1, 0, 1, tzinfo=NY)
+    monkeypatch.setattr(cli, "datetime", types.SimpleNamespace(now=lambda tz: next(clock, tuesday)))
+    monkeypatch.setattr(data, "load", load)
+    fake = FakeIB()
+    fake.previous = MONDAY_3PM.date()  # Tuesday's previous session
+    monkeypatch.setattr(ibkr, "IBKR", lambda: fake)
+    assert cli.main(["trade", "--portfolio", "paper"]) == 2
+    assert fake.open == []
+
+
 def test_no_eligible_sleeve_never_trades_so_holdings_are_not_sold():
     target = plan.target([])
     assert plan.should_trade(target, {"SPY": 10}) is False
