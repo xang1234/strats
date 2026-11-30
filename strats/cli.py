@@ -62,19 +62,20 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
         for sleeve_id, why in skipped.items():
             print(f"{sleeve_id}: not traded: {why}")
         today = datetime.now(ibkr.NEW_YORK).date()
+        yesterday = today - timedelta(days=1)  # data.load reads its own clock without an end
         books = []
         for sleeve, strategy in kept:
             universe = strategy.SPEC.universe
             if missing := sorted(set(universe) - set(instruments)):
                 raise plan.Refused(f"{sleeve.id} trades {missing}, which instruments.toml lacks")
-            prices = data.load(universe, None, None)  # the same call gate 2 makes
+            prices = data.load(universe, None, yesterday)  # the closes gate 2 loads
             if len(prices) < 2:  # yesterday's run needs a close before the last
                 raise plan.Refused(f"{sleeve.id} has {len(prices)} close; it needs 2")
             weights = _rows_known(strategy, prices, today)
             before = _rows_known(strategy, prices.iloc[:-1], prices.index[-1])  # yesterday's run
             books.append((sleeve.share, universe, weights, prices.index, before))
         target = plan.target(books)
-        closes = data.load(tuple(instruments), today - timedelta(days=30), None)
+        closes = data.load(tuple(instruments), today - timedelta(days=30), yesterday)
         broker = ibkr.IBKR()
         try:
             now = partial(datetime.now, ibkr.NEW_YORK)  # read again before each order
