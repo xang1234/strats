@@ -710,7 +710,21 @@ def tws(monkeypatch):
 
 def test_a_startup_sync_that_timed_out_does_not_connect(tws):
     tws.sync_errors = ["positions request timed out"]
-    with pytest.raises(ConnectionError):
+    with pytest.raises(plan.Refused):
+        ibkr.IBKR()
+
+
+@pytest.mark.parametrize(
+    "failure", [TimeoutError, ConnectionRefusedError, OSError], ids=["no-326", "no-tws", "no-route"]
+)
+def test_a_connect_that_fails_refuses(tws, monkeypatch, failure):
+    """TWS can drop a second clientId's socket without error 326, and ib_async then times out."""
+
+    def connect(*args, **kwargs):
+        raise failure()
+
+    monkeypatch.setattr(tws, "connect", connect)
+    with pytest.raises(plan.Refused):
         ibkr.IBKR()
 
 
