@@ -153,7 +153,11 @@ def test_portfolio_and_instrument_files_are_checked():
         "USD",
         time(15, 45),
     )
-    for bad in ({"SPY": {}}, {"SPY": {"primary_exchange": "ARCA", "typo": 1}}):
+    for bad in (
+        {"SPY": {}},
+        {"SPY": {"primary_exchange": "ARCA", "typo": 1}},
+        {"SPY": {"primary_exchange": "ARCA", "currency": "CAD"}},  # orders are sized in USD
+    ):
         with pytest.raises(plan.Refused):
             plan.instruments(bad)
 
@@ -338,6 +342,20 @@ def test_a_run_that_another_run_overtook_mid_batch_places_no_more():
     with pytest.raises(plan.Refused):
         trade(fake)
     assert fake.open == FIRST_BATCH
+
+
+def test_a_dry_run_whose_what_if_outlasts_the_cutoff_refuses():
+    fake = FakeIB()
+    fake.now = MONDAY_3PM.replace(minute=44)
+    slow = fake.what_if
+
+    def what_if_until_15_46(instrument, order):
+        fake.now = MONDAY_3PM.replace(minute=46)
+        return slow(instrument, order)
+
+    fake.what_if = what_if_until_15_46
+    with pytest.raises(plan.Refused):
+        trade(fake, dry_run=True)
 
 
 def test_the_earliest_cutoff_among_the_batch_instruments_applies():
@@ -662,6 +680,7 @@ def test_ibkr_places_tagged_moc_orders_and_a_rerun_after_sells_places_none(tws):
         ("status", "Inactive"),
         ("initMarginAfter", str(sys.float_info.max)),  # IBKR's unset double
         ("initMarginAfter", ""),
+        ("initMarginAfter", None),
         ("equityWithLoanAfter", "nan"),
         ("initMarginAfter", "100000.5"),  # more margin than equity
     ],
