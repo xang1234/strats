@@ -155,7 +155,7 @@ def _require_stable_rows(
     """
     # ponytail: one weights() run per session, about 6 min for a 90 ms strategy over 18 years.
     # Sample sessions if that bites, at the cost of missing a row that changes between samples.
-    for session in window.index[1:]:  # each needs a close before it
+    for session in window.index[window.index > prices.index[0]]:  # each needs a close before it
         before = prices.loc[prices.index < session]
         differ = _rows_differ(rows_known(strategy, before, session), rows.loc[: before.index[-1]])
         if differ.any():
