@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import sys
 import tomllib
@@ -311,6 +312,25 @@ def test_the_clock_is_read_again_before_each_order():
     with pytest.raises(plan.Refused):
         trade(fake)
     assert fake.open == FIRST_BATCH[:1]
+
+
+def test_no_order_is_placed_from_the_cutoff_on_however_long_a_read_takes():
+    fake = FakeIB()
+    fake.now = MONDAY_3PM.replace(minute=42)
+    read, place, placed_at = fake.pending, fake.place, []
+
+    def slow_read(*args):
+        fake.now += timedelta(minutes=2)
+        return read(*args)
+
+    def timed_place(instrument, order, ref):
+        placed_at.append(fake.now)
+        place(instrument, order, ref)
+
+    fake.pending, fake.place = slow_read, timed_place
+    with contextlib.suppress(plan.Refused):
+        trade(fake)
+    assert [f"{at:%H:%M}" for at in placed_at if at >= MONDAY_3PM.replace(minute=45)] == []
 
 
 def test_a_run_that_another_run_overtook_before_its_first_order_refuses():
