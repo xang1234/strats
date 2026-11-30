@@ -18,7 +18,7 @@ from types import ModuleType
 import pandas as pd
 
 from strats import gates
-from strats.execution.plan import Refused, Sleeve
+from strats.execution.plan import MIN_GATE, Refused, Sleeve
 
 # ponytail: one N for every sleeve, and a guess. Per spec: add `gate_3_days: int = MIN_DAYS` to
 # Spec. A defaulted field changes no strategy file's bytes, so no spec_sha moves.
@@ -40,7 +40,8 @@ def run(
 
     Saves a fill only once it is complete and priceable: a USD commission and a known symbol. No
     gate 3 line is recorded while one of the portfolio's fills waits for its commission, so a late
-    expensive fill cannot be left out of a pass. Raises Refused, after the fills are saved, for a
+    expensive fill cannot be left out of a pass, and the run then raises Refused. Raises Refused,
+    after the fills are saved, also for a
     fill in a symbol outside known or with a commission in another currency, when two sleeves trade
     one symbol, since its fills then belong to no one sleeve, or when a fill's session has no close.
     Raises GateRefused while files are uncommitted and a gate 3 line is due.
@@ -71,7 +72,8 @@ def run(
         if strategy.SPEC.id != sleeve.id:
             raise Refused(f"sleeve {sleeve.id!r} reads a file that is now {strategy.SPEC.id!r}")
         books[sleeve.id] = gate, strategy
-    owner = owners({s: strategy.SPEC.universe for s, (_, strategy) in books.items()})
+    # Only sleeves strats trade own fills: a listed sleeve below MIN_GATE never placed an order.
+    owner = owners({s: st.SPEC.universe for s, (g, st) in books.items() if g >= MIN_GATE})
     if stray := Counter(f["symbol"] for f in fills if f["symbol"] not in owner):
         print(f"fills in symbols no sleeve trades, left out: {dict(stray)}")
 
@@ -119,6 +121,8 @@ def run(
         line = gates.record_gate_3(strategy, m, passed)
         verdict = "passed" if passed else "failed"
         print(f"{sleeve_id}: gate 3 {verdict}, {'recorded' if line else 'as already recorded'}")
+    if waiting:  # a scheduled run must not pass quietly over a fill TWS may soon forget
+        raise Refused(f"fills {waiting} have no commission report yet; rerun before midnight")
 
 
 def save(path: Path, fills: Iterable[dict]) -> tuple[list[dict], int]:

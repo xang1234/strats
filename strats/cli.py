@@ -8,8 +8,9 @@ Trade exit codes: 0 traded or nothing to do, 1 error, 2 refused with no order pl
 batch refused mid-way (the cutoff, or pending orders that changed), whose message names the orders
 it placed.
 Report exit codes: 0 reported, whatever the gate 3 verdicts, 1 error, 2 refused (not a paper
-account, two sleeves trading one symbol, a missing close, or uncommitted files when a gate 3 line is
-due). The new fills it read are saved before any refusal after the connection.
+account, a fill still waiting for its commission, outside instruments.toml or paid in another
+currency, two traded sleeves sharing a symbol, a missing close, or uncommitted files when a gate 3
+line is due). The new fills it read are saved before any refusal after the connection.
 """
 
 import argparse

@@ -176,7 +176,7 @@ def test_a_fill_is_saved_only_once_its_commission_report_is_in(repo, tws, monkey
     paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0)})
     pending = [*THREE_FILLS[:2], (*THREE_FILLS[2][:5], None)]
     tws.executions = [ib_fill(*f) for f in pending]
-    assert strats_report(monkeypatch) == 0
+    assert strats_report(monkeypatch) == 2  # exits non-zero so a scheduled run is noticed
     assert "rerun for ['e3']" in capsys.readouterr().out
     assert gate_3_lines(repo, "a") == []  # two days, not three
     first = fills_file(repo).read_text()
@@ -229,7 +229,7 @@ def test_an_unset_commission_is_no_commission(repo, tws, monkeypatch):
     paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0)})
     tws.executions = [ib_fill(*f) for f in THREE_FILLS[:2]]
     tws.executions.append(ib_fill(*THREE_FILLS[2][:5], ibkr.UNSET_DOUBLE))
-    assert strats_report(monkeypatch) == 0
+    assert strats_report(monkeypatch) == 2
     assert len(fills_file(repo).read_text().splitlines()) == 2  # e3 waits for a real report
 
 
@@ -251,7 +251,7 @@ def test_no_gate_3_line_while_a_fill_waits_for_its_commission(repo, tws, monkeyp
     paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0)})
     late = ib_fill("e5", "IEF", 1000, 150.0, DAYS[2], None)  # 50% over the close
     tws.executions = [*(ib_fill(*f) for f in THREE_FILLS), late]
-    assert strats_report(monkeypatch) == 0
+    assert strats_report(monkeypatch) == 2
     assert gate_3_lines(repo, "a") == [] and "rerun for ['e5']" in capsys.readouterr().out
 
 
@@ -272,3 +272,21 @@ def test_closes_load_through_yesterday_so_a_late_close_is_refetched(repo, tws, m
     monkeypatch.setattr(cli, "datetime", types.SimpleNamespace(now=at.astimezone))
     cli.main(["report", "--portfolio", "paper"])
     assert ends == [date(2026, 11, 29)]
+
+
+def test_a_listed_sleeve_below_gate_2_owns_no_fills(repo, tws, monkeypatch):
+    paths = paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0), "b": (("SPY",), 10.0)})
+    (repo / "ledger" / "b.jsonl").write_text(
+        json.dumps(
+            {
+                "gate": 1,
+                "spec_sha": gates.spec_sha(paths["b"]),
+                "frozen_at": "2016-06-01",
+                "passed": True,
+            }
+        )
+        + "\n"
+    )
+    tws.executions = [ib_fill(*f) for f in THREE_FILLS]
+    assert strats_report(monkeypatch) == 0  # b never traded, so a's fills are a's
+    assert gate_3_lines(repo, "a")[0]["passed"] is True
