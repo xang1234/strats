@@ -302,6 +302,37 @@ def test_the_clock_is_read_again_before_each_order():
     assert fake.open == FIRST_BATCH[:1]
 
 
+def test_a_run_that_another_run_overtook_before_its_first_order_refuses():
+    fake = FakeIB()
+    read = fake.pending
+
+    def overtaken(ref):  # another run reads the same snapshot, then places the batch first
+        snapshot = read(ref)
+        fake.pending = read
+        trade(fake)
+        return snapshot
+
+    fake.pending = overtaken
+    with pytest.raises(plan.Refused):
+        trade(fake)
+    assert fake.open == FIRST_BATCH
+
+
+def test_a_run_that_another_run_overtook_mid_batch_places_no_more():
+    fake = FakeIB()
+    place = fake.place
+
+    def then_another_run(instrument, order, ref):
+        place(instrument, order, ref)
+        fake.place = place
+        fake.open.append(("SPY", 117, ref))  # another run's SPY lands after this run's IEF
+
+    fake.place = then_another_run
+    with pytest.raises(plan.Refused):
+        trade(fake)
+    assert fake.open == FIRST_BATCH
+
+
 def test_the_earliest_cutoff_among_the_batch_instruments_applies():
     early_ief = {**INSTRUMENTS, "IEF": plan.Instrument("IEF", "NASDAQ", moc_cutoff=time(15, 30))}
     fake = FakeIB()
