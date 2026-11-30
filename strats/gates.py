@@ -134,31 +134,37 @@ def rows_known(strategy: ModuleType, prices: pd.DataFrame, session) -> pd.DataFr
     return strategy.weights(prices.reindex(dates)).loc[: prices.index[-1]]
 
 
+def _rows_differ(live: pd.DataFrame, scored: pd.DataFrame) -> pd.Series:
+    """Per date of either frame, whether the two disagree: a row only one has (a row is a
+    rebalance), or weights further apart than float roundoff. NaN reads as 0, columns align."""
+    dates, columns = live.index.union(scored.index), live.columns.union(scored.columns)
+    a, b = (f.reindex(index=dates, columns=columns).fillna(0.0) for f in (live, scored))
+    differ = ~np.isclose(a.to_numpy(float), b.to_numpy(float), rtol=0.0, atol=1e-9).all(axis=1)
+    return pd.Series(differ | (dates.isin(live.index) != dates.isin(scored.index)), index=dates)
+
+
 def _require_stable_rows(
     strategy: ModuleType, prices: pd.DataFrame, window: pd.DataFrame, rows: pd.DataFrame
 ) -> None:
-    """Refuse unless each sampled morning run in window emits the rows full history does through
-    the close before it. Live trades the morning run's rows and the gate scores full history's, so
-    a row that changes, appears or vanishes once later closes arrive (a provisional current-month
-    row, a lookahead, a rule that rewrites older rows) would trade what the gate never scored."""
-    sessions = window.index[1:]  # each needs a close before it
-    # ponytail: every session of the window's last month, where a monthly rule shows its month-end
-    # row and the mornings that must not have one, plus 16 spread across the window for rules that
-    # rewrite older rows: at most 39 weights() runs, about 4 s for a 100 ms strategy. A row that
-    # changes only between samples still passes; replay every session if one slips through.
-    for session in sessions[-23:].union(sessions[:: max(1, len(sessions) // 16)]):
+    """Refuse unless every morning run in window emits, row for row, what full history does
+    through the close before it. Live trades the morning run's rows and the gate scores full
+    history's, so a row that changes, appears or vanishes once later closes arrive (a provisional
+    current-month row, a lookahead, a rule that rewrites older rows) would trade what the gate
+    never scored. Raw rows are compared, so a rule whose changed rows happen to trade the same
+    still refuses, and the window's last close, which no morning in window follows, is unchecked.
+    """
+    # ponytail: one weights() run per session, about 6 min for a 90 ms strategy over 18 years.
+    # Sample sessions if that bites, at the cost of missing a row that changes between samples.
+    for session in window.index[1:]:  # each needs a close before it
         before = prices.loc[prices.index < session]
-        live, scored = rows_known(strategy, before, session), rows.loc[: before.index[-1]]
-        dates, columns = live.index.union(scored.index), live.columns.union(scored.columns)
-        a, b = (f.reindex(index=dates, columns=columns).fillna(0.0) for f in (live, scored))
-        differ = ~np.isclose(a.to_numpy(float), b.to_numpy(float)).all(axis=1)
-        differ |= dates.isin(live.index) != dates.isin(scored.index)  # a row is a rebalance
+        differ = _rows_differ(rows_known(strategy, before, session), rows.loc[: before.index[-1]])
         if differ.any():
             raise GateRefused(
                 f"the run on the morning of {session:%F} emits other rows through "
                 f"{before.index[-1]:%F} than full history does, on "
-                f"{', '.join(f'{d:%F}' for d in dates[differ][:5])}, so live would trade rows this "
-                "gate never scored. A row must not change, appear or vanish once later closes arrive."
+                f"{', '.join(f'{d:%F}' for d in differ.index[differ][:5])}, so live would trade "
+                "rows this gate never scored. A row must not change, appear or vanish once later "
+                "closes arrive."
             )
 
 
