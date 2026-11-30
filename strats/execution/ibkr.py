@@ -150,6 +150,12 @@ def pending_quantities(trades: Iterable, ref: str) -> dict[str, float]:
     return out
 
 
+def symbol_of(c, symbols: Mapping[int, str]) -> str:
+    """The instrument symbol whose resolved conId is contract c's, else c's full identity, which
+    names no instrument, so run() refuses it."""
+    return symbols.get(c.conId) or f"{c.symbol}:{c.secType}:{c.currency}:{c.conId}"
+
+
 def what_if_problem(state) -> str | None:
     """Why an ib_async whatIf OrderState does not clear its order, or None when it does."""
     if state.warningText:
@@ -237,16 +243,11 @@ class IBKR:
     def positions(self, instruments: Mapping[str, Instrument]) -> dict[str, float]:
         """Shares held per instrument. A contract that is not one an instrument names keys by its
         full contract, so run() refuses it as outside instruments.toml."""
+        symbols = self._symbols(instruments)
         held: dict[str, float] = {}
         for p in self.ib.reqPositions():  # asks TWS now; IB.positions() is the startup cache
-            c, i = p.contract, instruments.get(p.contract.symbol)
-            # ponytail: symbol, secType and currency name one US listing. Match conId from
-            # reqContractDetails if an instrument's symbol ever lists twice in one currency.
-            if i and (c.secType, c.currency) == (i.sec_type, i.currency):
-                key = c.symbol
-            else:
-                key = f"{c.symbol}:{c.secType}:{c.currency}:{c.conId}"
             if p.account == self._account and p.position:
+                key = symbol_of(p.contract, symbols)
                 held[key] = held.get(key, 0) + p.position
         return held
 
@@ -265,14 +266,10 @@ class IBKR:
         return max(days)
 
     def session_close(self, instrument: Instrument, today: date) -> datetime | None:
-        try:
-            details = self.ib.reqContractDetails(self._contract(instrument))
-        except (self._ib_async.RequestError, TimeoutError) as failed:
-            raise Refused(f"no contract details for {instrument.symbol}: {failed}") from failed
-        if len(details) != 1 or not details[0].timeZoneId:
-            zones = [d.timeZoneId for d in details]
-            raise Refused(f"{instrument.symbol}: want one contract with a time zone, got {zones}")
-        for session in details[0].liquidSessions():
+        details = self._details(instrument)
+        if not details.timeZoneId:
+            raise Refused(f"{instrument.symbol}: TWS gave its contract no time zone")
+        for session in details.liquidSessions():
             if session.start.astimezone(NEW_YORK).date() == today:
                 return session.end
         return None
@@ -301,6 +298,20 @@ class IBKR:
                     f"TWS left the {order} order {status}, not accepted; see TWS, then rerun"
                 )
             self.ib.waitOnUpdate(timeout=1)
+
+    def _details(self, instrument: Instrument):
+        """ContractDetails of the one contract an instrument's fields name, else Refused."""
+        try:
+            details = self.ib.reqContractDetails(self._contract(instrument))
+        except (self._ib_async.RequestError, TimeoutError) as failed:
+            raise Refused(f"no contract details for {instrument.symbol}: {failed}") from failed
+        if len(details) != 1:
+            raise Refused(f"{instrument.symbol}: want one contract, got {len(details)}")
+        return details[0]
+
+    def _symbols(self, instruments: Mapping[str, Instrument]) -> dict[int, str]:
+        """Each instrument's symbol by the conId TWS resolves its fields to."""
+        return {self._details(i).contract.conId: s for s, i in instruments.items()}
 
     def _contract(self, i: Instrument):
         return self._ib_async.Contract(
