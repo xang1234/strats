@@ -601,6 +601,17 @@ def test_positions_come_from_tws_now_not_the_startup_cache(tws):
     assert ibkr.IBKR().positions() == {"SPY": 10}
 
 
+@pytest.mark.parametrize(
+    "held", [ib_position("SPY", 20, currency="CAD"), ib_position("SPY", 20, sec_type="OPT")]
+)
+def test_a_holding_named_like_an_instrument_but_another_contract_refuses(tws, held):
+    tws.live = [held]
+    target = dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.0}))
+    with pytest.raises(plan.Refused):  # not the USD stock instruments.toml names, so not held
+        ibkr.run(ibkr.IBKR(), "paper", target, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
+    assert tws.trades == []
+
+
 @pytest.mark.parametrize("accounts", [[], ["DU1", "DU2"]], ids=["none", "two"])
 def test_a_login_without_exactly_one_account_refuses(tws, accounts):
     tws.accounts = accounts
