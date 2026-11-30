@@ -604,6 +604,11 @@ def cash_value(value, currency="USD"):
     return types.SimpleNamespace(tag="TotalCashValue", value=value, currency=currency)
 
 
+def cash_balance(value, currency="USD"):
+    """An ib_async AccountValue for one currency's CashBalance, as accountValues returns it."""
+    return types.SimpleNamespace(tag="CashBalance", value=value, currency=currency)
+
+
 class Event(list):
     """eventkit's Event as IBKR uses it: += connects a handler."""
 
@@ -658,6 +663,9 @@ class FakeTWS:
 
     def accountSummary(self, account=""):
         return self.summary
+
+    def accountValues(self, account=""):
+        return getattr(self, "values", [cash_balance("100000")])
 
     def reqAllOpenOrders(self):
         return self.trades
@@ -1070,3 +1078,98 @@ def test_the_plan_does_not_depend_on_the_order_sleeves_are_listed():
     first = plan.sleeves({"sleeves": {"a": 0.01, "b": 0.02, "c": 0.29}})
     second = plan.sleeves({"sleeves": {"a": 0.01, "c": 0.29, "b": 0.02}})
     assert first == second
+
+
+def test_cash_in_another_currency_does_not_buy_usd_shares(tws):
+    """TotalCashValue is the base-currency sum of every currency's cash; only USD buys ETFs."""
+    tws.values = [cash_balance("0"), cash_balance("92000", "EUR"), cash_balance("100000", "BASE")]
+    assert ibkr.IBKR().cash() == 0.0
+    tws.values = [cash_balance("92000", "EUR")]
+    with pytest.raises(plan.Refused):
+        ibkr.IBKR().cash()
+
+
+def test_nothing_slow_runs_between_the_clock_and_an_order(tws):
+    """Any TWS request after the clock check can take seconds and let an order in past the
+    cutoff, so the clock is the last thing read before each placeOrder."""
+    tws.live, tws.summary = [ib_position("SPY", 200)], [cash_value("0")]
+    calls = []
+    for name in ("reqContractDetails", "reqAllOpenOrders", "whatIfOrder", "placeOrder"):
+        method = getattr(tws, name)
+        setattr(tws, name, lambda *a, _m=method, _n=name: (calls.append(_n), _m(*a))[1])
+
+    def now():
+        calls.append("now")
+        return MONDAY_3PM
+
+    target = dataclasses.replace(TARGET, weights=pd.Series({"IEF": 1.0}))
+    ibkr.run(ibkr.IBKR(), "paper", target, INSTRUMENTS, CLOSE_FRAME, MONDAY, now, False)
+    before = [calls[i - 1] for i, c in enumerate(calls) if c == "placeOrder"]
+    assert before == ["now", "now"], calls
+
+
+def test_whatif_vets_the_contract_the_order_goes_to(tws):
+    """Contract details name the listing exchange; the order still routes SMART, by conId."""
+    details = tws.reqContractDetails
+
+    def listed_on_arca(contract):
+        return [
+            types.SimpleNamespace(
+                **{
+                    **vars(d),
+                    "contract": types.SimpleNamespace(**{**vars(d.contract), "exchange": "ARCA"}),
+                }
+            )
+            for d in details(contract)
+        ]
+
+    tws.reqContractDetails = listed_on_arca
+    ibkr.run(
+        ibkr.IBKR(), "paper", TARGET, INSTRUMENTS, CLOSE_FRAME, MONDAY, lambda: MONDAY_3PM, False
+    )
+    vetted = [(c.symbol, c.exchange, getattr(c, "conId", 0)) for c, _ in tws.what_ifs]
+    sent = [(t.contract.symbol, t.contract.exchange, t.contract.conId) for t in tws.trades]
+    assert sent == vetted
+    assert {e for _, e, _ in sent} == {"SMART"}
+
+
+def test_a_dry_run_whose_funding_sell_was_cancelled_during_whatif_refuses():
+    fake = FakeIB()
+    fake.cash_value, fake.held = 0.0, {"SPY": 200}
+    fake.open = [("SPY", -200, REF)]
+    check = fake.what_if
+
+    def cancel_the_sell(instrument, order):
+        fake.open = []
+        return check(instrument, order)
+
+    fake.what_if = cancel_the_sell
+    with pytest.raises(plan.Refused):
+        trade(
+            fake, dry_run=True, target=dataclasses.replace(TARGET, weights=pd.Series({"IEF": 1.0}))
+        )
+
+
+def test_a_refusal_mid_batch_names_the_orders_already_placed():
+    fake = FakeIB()
+    fake.cash_value, fake.held = 0.0, {"SPY": 100, "IEF": 500}
+    read = fake.pending
+
+    def unsettled_after_two(ref, instruments):
+        if len(fake.open) == 2:
+            raise plan.Refused("orders TWS does not hold for the close: ['SELL IEF PendingCancel']")
+        return read(ref, instruments)
+
+    fake.pending = unsettled_after_two
+    target = dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.0, "IEF": 0.0, "EFA": 0.98}))
+    instruments = {**INSTRUMENTS, "EFA": plan.Instrument("EFA", "ARCA")}
+    closes = pd.DataFrame([{**PRICES, "EFA": 100.0}], index=[FRIDAY])
+    with pytest.raises(plan.Refused) as refused:
+        trade(
+            fake,
+            target=dataclasses.replace(target, universe=frozenset(instruments)),
+            instruments=instruments,
+            closes=closes,
+        )
+    assert "Order(symbol='IEF', quantity=-500)" in str(refused.value)
+    assert "Order(symbol='SPY', quantity=-100)" in str(refused.value)
