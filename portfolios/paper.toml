@@ -1,0 +1,5 @@
+# Strategy id -> share of NAV. Shares sum to at most 1 and the rest stays cash.
+# A sleeve trades only while its highest valid gate is 2 or more (see `strats status`).
+
+[sleeves]
+faber-gtaa = 0.6

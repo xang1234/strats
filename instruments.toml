@@ -1,0 +1,19 @@
+# Symbol (the data layer's name, also the IBKR symbol) -> IBKR contract. Read only by strats/execution/.
+# Defaults: sec_type "STK", exchange "SMART", currency "USD", moc_cutoff 15:45:00 New York time.
+# NYSE stops taking MOC orders at 15:50 and NYSE Arca at 15:59, so 15:45 leaves margin.
+# A sleeve whose universe holds a symbol missing here cannot trade.
+
+[SPY]
+primary_exchange = "ARCA"
+
+[EFA]
+primary_exchange = "ARCA"
+
+[IEF]
+primary_exchange = "NASDAQ"
+
+[VNQ]
+primary_exchange = "ARCA"
+
+[DBC]
+primary_exchange = "ARCA"
