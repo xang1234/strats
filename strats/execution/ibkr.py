@@ -203,13 +203,13 @@ def pending_quantities(trades: Iterable, ref: str, symbols: Mapping[int, str]) -
 
 def fill_line(fill, symbols: Mapping[int, str]) -> dict:
     """An ib_async Fill as a fills-file line, its symbol keyed like positions by symbol_of, its
-    shares signed. commission is None until TWS sends the execution's commission report."""
+    shares signed. commission is None until TWS sends the execution's commission report with a
+    value. No check here refuses: a line for another portfolio's fill must not stop this one's."""
     e, report = fill.execution, fill.commissionReport
     commission = None
-    if report.execId == e.execId:  # ib_async starts each Fill with an empty report
-        if report.currency != "USD":  # the cost is in bps of a USD notional
-            raise Refused(f"execution {e.execId} paid commission in {report.currency!r}, not USD")
-        commission = report.commission
+    # ib_async starts each Fill with an empty report, and an UNSET_DOUBLE commission is no value.
+    if e.execId and report.execId == e.execId and math.isfinite(report.commission):
+        commission = report.commission if report.commission != UNSET_DOUBLE else None
     return {
         "exec_id": e.execId,
         "order_ref": e.orderRef,
@@ -218,6 +218,7 @@ def fill_line(fill, symbols: Mapping[int, str]) -> dict:
         "shares": e.shares if e.side == "BOT" else -e.shares,
         "price": e.price,
         "commission": commission,
+        "commission_currency": report.currency if commission is not None else None,
     }
 
 

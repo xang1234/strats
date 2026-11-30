@@ -10,8 +10,8 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
-from datetime import date
+from collections.abc import Callable, Collection, Iterable, Mapping
+from datetime import date, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -32,22 +32,35 @@ def run(
     registry: Mapping[str, ModuleType],
     today: date,
     load: Callable[..., pd.DataFrame],
+    known: Collection[str],
 ) -> None:
     """Save the portfolio's new fills from fetched (IBKR.fills), print each sleeve's realised cost,
     and record gate 3 for the sleeves that have the days. load is strats.data.load, and today the
-    New York date, whose close data.load does not have yet.
+    New York date, whose close data.load does not have yet. known holds instruments.toml's symbols.
 
-    Raises Refused, after the fills are saved, when two sleeves trade one symbol, since its fills
-    then belong to no one sleeve, or when a fill's session has no close. Raises GateRefused while
-    files are uncommitted and a gate 3 line is due.
+    Saves a fill only once it is complete and priceable: a USD commission and a known symbol. No
+    gate 3 line is recorded while one of the portfolio's fills waits for its commission, so a late
+    expensive fill cannot be left out of a pass. Raises Refused, after the fills are saved, for a
+    fill in a symbol outside known or with a commission in another currency, when two sleeves trade
+    one symbol, since its fills then belong to no one sleeve, or when a fill's session has no close.
+    Raises GateRefused while files are uncommitted and a gate 3 line is due.
     """
     ref = re.compile(rf"strats-{re.escape(portfolio)}-\d{{4}}-\d{{2}}-\d{{2}}")
     ours = [f for f in fetched if ref.fullmatch(f["order_ref"])]
     path = Path("ledger") / "fills" / f"{portfolio}.jsonl"
-    fills, new = save(path, [f for f in ours if f["commission"] is not None])
+    complete = [f for f in ours if f["commission"] is not None]
+    fills, new = save(
+        path, [f for f in complete if f["commission_currency"] == "USD" and f["symbol"] in known]
+    )
     print(f"{path}: {new} new fills, {len(fills)} saved")
-    if waiting := sorted(f["exec_id"] for f in ours if f["commission"] is None):
-        print(f"no commission report yet, so not saved; rerun for {waiting}")
+    saved = {f["exec_id"] for f in fills}
+    if bad := sorted(f["exec_id"] for f in complete if f["exec_id"] not in saved):
+        raise Refused(
+            f"fills {bad} are in a symbol outside instruments.toml or paid commission in another "
+            "currency; fix instruments.toml or check them in TWS, then rerun"
+        )
+    if waiting := sorted(f["exec_id"] for f in ours if f["exec_id"] not in saved):
+        print(f"no commission report yet, so not saved and no gate 3 line; rerun for {waiting}")
 
     books: dict[str, tuple[int, ModuleType]] = {}
     for sleeve in sleeves:
@@ -72,7 +85,9 @@ def run(
     if priced:
         days = [session(f) for f in priced]
         symbols = sorted({f["symbol"] for f in priced})
-        closes = load(symbols, min(days), max(days), source="yfinance-close")
+        # Ends yesterday, not at the last fill: data.load caches a range as covered once asked,
+        # so a close Yahoo had not published yet is refetched on a later day.
+        closes = load(symbols, min(days), today - timedelta(days=1), source="yfinance-close")
     costs: dict[str, list[tuple[date, float, float]]] = {s: [] for s in books}
     for f in priced:
         try:
@@ -100,7 +115,7 @@ def run(
             print(f"  gate 3 needs {MIN_DAYS} rebalance days of fills")
         else:
             due.append((sleeve_id, strategy, m, m["realised_bps"] <= assumed))
-    for sleeve_id, strategy, m, passed in due:
+    for sleeve_id, strategy, m, passed in [] if waiting else due:
         line = gates.record_gate_3(strategy, m, passed)
         verdict = "passed" if passed else "failed"
         print(f"{sleeve_id}: gate 3 {verdict}, {'recorded' if line else 'as already recorded'}")

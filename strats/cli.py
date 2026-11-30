@@ -110,7 +110,7 @@ def _report(portfolio: str, registry: dict) -> int:
             fetched = broker.fills(instruments)
         finally:
             broker.disconnect()
-        report.run(portfolio, fetched, sleeves, registry, today, data.load)
+        report.run(portfolio, fetched, sleeves, registry, today, data.load, set(instruments))
     except (plan.Refused, gates.GateRefused, data.DataIntegrityError) as refused:
         print(f"strats: refused: {refused}", file=sys.stderr)
         return 2

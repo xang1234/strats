@@ -223,3 +223,52 @@ def test_fills_carry_the_commissions_ib_async_kept_and_signed_shares(tws):
     )
     assert sold["order_ref"] == "strats-paper-2026-11-25"
     assert waiting["commission"] is None
+
+
+def test_an_unset_commission_is_no_commission(repo, tws, monkeypatch):
+    paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0)})
+    tws.executions = [ib_fill(*f) for f in THREE_FILLS[:2]]
+    tws.executions.append(ib_fill(*THREE_FILLS[2][:5], ibkr.UNSET_DOUBLE))
+    assert strats_report(monkeypatch) == 0
+    assert len(fills_file(repo).read_text().splitlines()) == 2  # e3 waits for a real report
+
+
+def test_a_fill_outside_instruments_or_in_another_currency_refuses_unsaved(repo, tws, monkeypatch):
+    paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0)})
+    euro = ib_fill("eu", "SPY", 1, 500.0, DAYS[0])
+    euro.commissionReport.currency = "EUR"
+    tws.executions = [ib_fill(*THREE_FILLS[0]), ib_fill("q", "QQQ", 1, 400.0, DAYS[0]), euro]
+    assert strats_report(monkeypatch) == 2
+    saved = [json.loads(raw)["exec_id"] for raw in fills_file(repo).read_text().splitlines()]
+    assert saved == ["e1"]
+
+    euro.execution.orderRef = ibkr.order_ref("other", DAYS[0])  # another portfolio's: no refusal
+    tws.executions = [ib_fill(*f) for f in THREE_FILLS] + [euro]
+    assert strats_report(monkeypatch) == 0
+
+
+def test_no_gate_3_line_while_a_fill_waits_for_its_commission(repo, tws, monkeypatch, capsys):
+    paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0)})
+    late = ib_fill("e5", "IEF", 1000, 150.0, DAYS[2], None)  # 50% over the close
+    tws.executions = [*(ib_fill(*f) for f in THREE_FILLS), late]
+    assert strats_report(monkeypatch) == 0
+    assert gate_3_lines(repo, "a") == [] and "rerun for ['e5']" in capsys.readouterr().out
+
+
+def test_closes_load_through_yesterday_so_a_late_close_is_refetched(repo, tws, monkeypatch):
+    paper(repo, monkeypatch, {"a": (("SPY", "IEF"), 10.0)})
+    tws.executions = [ib_fill(*f) for f in THREE_FILLS]
+    ends = []
+    real = data.load
+
+    def spy(symbols, start, end, source="yfinance"):
+        ends.append(end)
+        return real(symbols, start, end, source)
+
+    strats_report(monkeypatch)  # installs the fake load as data.load
+    real = data.load
+    monkeypatch.setattr(data, "load", spy)
+    at = datetime.combine(MONDAY, time(18), NY)
+    monkeypatch.setattr(cli, "datetime", types.SimpleNamespace(now=at.astimezone))
+    cli.main(["report", "--portfolio", "paper"])
+    assert ends == [date(2026, 11, 29)]
