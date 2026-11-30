@@ -112,22 +112,34 @@ def run(
                 f"{cutoff:%H:%M}; placed {batch[:placed]}, did not place {batch[placed:]}"
             )
 
-    check_clock(0)  # after whatIf, which takes seconds an order, so a dry run sees it too
-    if dry_run:
-        print("dry run: placed nothing")
-        return batch
     expected = dict(pending)
-    for placed, o in enumerate(batch):
+
+    def check_pending(placed: int) -> None:
         # The buys spend the sells' proceeds, so a pending or just-placed order TWS cancelled or
         # stopped holding stops the batch before the next order goes in.
         # ponytail: a cancel after the last order, at the auction, can still leave a buy unfunded;
         # the next run plans from the cash that left.
-        if (now_pending := broker.pending(ref, instruments)) != expected:
+        try:
+            now_pending = broker.pending(ref, instruments)
+        except Refused as why:
+            raise Refused(
+                f"{why}; placed {batch[:placed]}, did not place {batch[placed:]}"
+            ) from why
+        if now_pending != expected:
             raise Refused(
                 f"pending orders changed from {expected} to {now_pending}; "
                 f"placed {batch[:placed]}, did not place {batch[placed:]}"
             )
-        check_clock(placed)  # the last call before the submit: nothing slow between
+
+    check_pending(0)  # whatIf takes seconds an order, so a dry run sees what changed meanwhile
+    check_clock(0)
+    if dry_run:
+        print("dry run: placed nothing")
+        return batch
+    for placed, o in enumerate(batch):
+        if placed:
+            check_pending(placed)
+        check_clock(placed)  # the last call before the submit: place() sends no request first
         broker.place(instruments[o.symbol], o, ref)
         expected[o.symbol] = expected.get(o.symbol, 0) + o.quantity
     print(f"placed {len(batch)} market-on-close orders tagged {ref}")
@@ -227,6 +239,7 @@ class IBKR:
             raise ImportError("trading needs the ibkr extra: uv run --extra ibkr") from missing
         self._ib_async = ib_async
         self.ib = ib_async.IB()
+        self._looked_up: dict[str, object] = {}
         self.ib.RaiseRequestErrors = True  # a failed request raises instead of returning []
         self.ib.RequestTimeout = 30
         in_use = []
@@ -269,7 +282,12 @@ class IBKR:
         cash = [v for v in values if v.tag == "TotalCashValue"]
         if [v.currency for v in cash] != ["USD"]:
             raise Refused(f"TotalCashValue is in {[v.currency for v in cash]}, not one USD value")
-        return float(cash[0].value)
+        # TotalCashValue sums every currency's cash in the base currency; only USD buys the ETFs.
+        usd = [v for v in self.ib.accountValues(self._account) if v.tag == "CashBalance"]
+        usd = [v for v in usd if v.currency == "USD"]
+        if len(usd) != 1:
+            raise Refused(f"want one USD CashBalance, got {len(usd)}")
+        return min(float(cash[0].value), float(usd[0].value))
 
     def positions(self, instruments: Mapping[str, Instrument]) -> dict[str, float]:
         """Shares held per instrument. A contract that is not one an instrument names keys by its
@@ -284,7 +302,7 @@ class IBKR:
 
     def pending(self, ref: str, instruments: Mapping[str, Instrument]) -> dict[str, float]:
         """pending_quantities of every open order, including the ones this connection placed:
-        place() sends the resolved contract, so ib_async keeps its conId on them."""
+        place() sends the resolved conId, so ib_async keeps it on them."""
         return pending_quantities(self.ib.reqAllOpenOrders(), ref, self._symbols(instruments))
 
     def previous_session(self, instrument: Instrument, today: date) -> date:
@@ -311,7 +329,7 @@ class IBKR:
         """None when IBKR accepts the order's margin, else why not."""
         moc = self._ib_async.Order(**moc_order_fields(order, "", self._account))
         try:
-            state = self.ib.whatIfOrder(self._contract(instrument), moc)
+            state = self.ib.whatIfOrder(self._resolved(instrument), moc)
         except (self._ib_async.RequestError, TimeoutError) as failed:
             return str(failed) or type(failed).__name__
         return what_if_problem(state) if state else "no whatIf answer"
@@ -319,7 +337,7 @@ class IBKR:
     def place(self, instrument: Instrument, order: Order, ref: str) -> None:
         """Place one order and return once TWS holds it for the close, else raise."""
         trade = self.ib.placeOrder(
-            self._details(instrument).contract,
+            self._resolved(instrument),
             self._ib_async.Order(**moc_order_fields(order, ref, self._account)),
         )
         deadline = clock.monotonic() + ACK_SECONDS
@@ -332,14 +350,25 @@ class IBKR:
                 )
             self.ib.waitOnUpdate(timeout=1)
 
+    def _resolved(self, instrument: Instrument):
+        """The instrument's contract with the conId TWS resolved, routed as instruments.toml says.
+        whatIf and place send this one contract, and place() sends no request before it."""
+        contract = self._contract(instrument)
+        contract.conId = self._details(instrument).contract.conId
+        return contract
+
     def _details(self, instrument: Instrument):
-        """ContractDetails of the one contract an instrument's fields name, else Refused."""
+        """ContractDetails of the one contract an instrument's fields name, else Refused. Looked
+        up once a connection, so place() makes no request between the clock and the order."""
+        if instrument.symbol in self._looked_up:
+            return self._looked_up[instrument.symbol]
         try:
             details = self.ib.reqContractDetails(self._contract(instrument))
         except (self._ib_async.RequestError, TimeoutError) as failed:
             raise Refused(f"no contract details for {instrument.symbol}: {failed}") from failed
         if len(details) != 1:
             raise Refused(f"{instrument.symbol}: want one contract, got {len(details)}")
+        self._looked_up[instrument.symbol] = details[0]
         return details[0]
 
     def _symbols(self, instruments: Mapping[str, Instrument]) -> dict[int, str]:
