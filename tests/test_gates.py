@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 import pytest
+from test_execution import REF, FakeIB, strats_trade, write_trade_config
 
 from strats import backtest, cli, gates
 from strats.spec import Spec
@@ -648,6 +649,26 @@ def test_a_gate_runs_the_committed_bytes_not_a_stale_imported_module(repo):
     line = gates.run_gate(stale, 2, Prices())
     assert line["passed"] is False
     assert line["spec_sha"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_trade_orders_come_from_the_bytes_the_gates_passed(repo, tmp_path, monkeypatch):
+    path = write(repo)  # all in AAA
+    stale = load_strategy(path)  # what discover() imported before the file changed
+    write(repo, weights=ALL_IN.replace("1.0", "0.5"))
+    commit(repo, "2016-06-01")
+    passed = {"spec_sha": gates.spec_sha(path), "frozen_at": "2016-06-01", "passed": True}
+    (repo / "ledger").mkdir()
+    (repo / "ledger" / "dummy.jsonl").write_text(
+        "".join(json.dumps({"gate": n, **passed}) + "\n" for n in gates.GATES)
+    )
+    monkeypatch.chdir(tmp_path)
+    write_trade_config(tmp_path, {"dummy": 1.0}, ["AAA"])
+    monkeypatch.setattr(cli, "discover", lambda: {"dummy": stale})
+    frame = pd.DataFrame({"AAA": 100.0}, index=pd.date_range(end="2026-11-27", periods=5))
+    fake = FakeIB()
+
+    assert strats_trade(monkeypatch, fake, lambda symbols, start, end: frame) == 0
+    assert fake.open == [("AAA", 500, REF)]  # 0.5 of 100,000 at 100, as the gated file says
 
 
 def test_an_untracked_strategy_refuses_when_git_hides_untracked_files(repo):
