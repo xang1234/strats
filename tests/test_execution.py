@@ -525,11 +525,21 @@ def cash_value(value, currency="USD"):
     return types.SimpleNamespace(tag="TotalCashValue", value=value, currency=currency)
 
 
+class Event(list):
+    """eventkit's Event as IBKR uses it: += connects a handler."""
+
+    def __iadd__(self, handler):
+        self.append(handler)
+        return self
+
+
 class FakeTWS:
     """The ib_async.IB calls IBKR makes, answered from fields a test sets. A placed order stays
     live in reqAllOpenOrders, unfilled, as TWS holds a market-on-close order until the close."""
 
     def __init__(self):
+        self.errorEvent = Event()
+        self.client_id = None  # the clientId connected now
         self.sync_errors: list[str] = []  # startup requests that timed out
         self.accounts = ["DU1"]  # managedAccounts()
         self.summary = [cash_value("100000")]  # accountSummary()
@@ -549,8 +559,15 @@ class FakeTWS:
         self.trade = None
 
     def connect(self, host, port, clientId, timeout=4, raiseSyncErrors=False):
+        if clientId == self.client_id:
+            # TWS sends error 326 and drops the socket, so ib_async 2.1.0 times out waiting for
+            # the API to start.
+            for handler in self.errorEvent:
+                handler(-1, 326, "Unable to connect as the client id is already in use.", None)
+            raise TimeoutError
         if raiseSyncErrors and self.sync_errors:
             raise ConnectionError(self.sync_errors)
+        self.client_id = clientId
 
     def managedAccounts(self):
         return self.accounts
@@ -562,7 +579,7 @@ class FakeTWS:
         return self.trades
 
     def disconnect(self):
-        pass
+        self.client_id = None
 
     def positions(self, account=""):
         return self.cache
@@ -613,6 +630,16 @@ def test_a_startup_sync_that_timed_out_does_not_connect(tws):
     tws.sync_errors = ["positions request timed out"]
     with pytest.raises(ConnectionError):
         ibkr.IBKR()
+
+
+def test_a_second_run_cannot_connect_while_one_is_connected(tws, monkeypatch):
+    """TWS takes one connection per clientId, so two runs never plan from one snapshot."""
+    first = ibkr.IBKR()
+    monkeypatch.setenv("STRATS_IB_CLIENT_ID", "2")  # no override lets a second run in
+    with pytest.raises(plan.Refused):
+        ibkr.IBKR()
+    first.disconnect()
+    ibkr.IBKR()
 
 
 def test_positions_come_from_tws_now_not_the_startup_cache(tws):
