@@ -495,11 +495,27 @@ def contract_details(zone):
     return types.SimpleNamespace(timeZoneId=zone, liquidSessions=liquid_sessions)
 
 
+def ib_position(symbol, shares, account="DU1", currency="USD", sec_type="STK"):
+    """An ib_async Position as reqPositions returns it."""
+    contract = types.SimpleNamespace(symbol=symbol, secType=sec_type, currency=currency, conId=1)
+    return types.SimpleNamespace(account=account, contract=contract, position=shares)
+
+
+def cash_value(value, currency="USD"):
+    """An ib_async AccountValue for TotalCashValue, as accountSummary returns it."""
+    return types.SimpleNamespace(tag="TotalCashValue", value=value, currency=currency)
+
+
 class FakeTWS:
-    """The ib_async.IB calls IBKR makes, answered from fields a test sets."""
+    """The ib_async.IB calls IBKR makes, answered from fields a test sets. A placed order stays
+    live in reqAllOpenOrders, unfilled, as TWS holds a market-on-close order until the close."""
 
     def __init__(self):
         self.sync_errors: list[str] = []  # startup requests that timed out
+        self.accounts = ["DU1"]  # managedAccounts()
+        self.summary = [cash_value("100000")]  # accountSummary()
+        self.trades: list = []  # reqAllOpenOrders(): every placed order
+        self.what_ifs: list = []  # (contract, order) of each whatIfOrder call
         self.cache: list = []  # IB.positions(): the startup sync's copy
         self.live: list = []  # IB.reqPositions(): what TWS holds now
         self.state = types.SimpleNamespace(
@@ -518,7 +534,13 @@ class FakeTWS:
             raise ConnectionError(self.sync_errors)
 
     def managedAccounts(self):
-        return ["DU1"]
+        return self.accounts
+
+    def accountSummary(self, account=""):
+        return self.summary
+
+    def reqAllOpenOrders(self):
+        return self.trades
 
     def disconnect(self):
         pass
@@ -530,6 +552,7 @@ class FakeTWS:
         return self.live
 
     def whatIfOrder(self, contract, order):
+        self.what_ifs.append((contract, order))
         return self.state
 
     def reqContractDetails(self, contract):
@@ -540,9 +563,13 @@ class FakeTWS:
         return types.SimpleNamespace(sessions=sessions)
 
     def placeOrder(self, contract, order):
+        status = getattr(self, "first_status", "PendingSubmit")
         self.trade = types.SimpleNamespace(
-            orderStatus=types.SimpleNamespace(status=getattr(self, "first_status", "PendingSubmit"))
+            contract=contract,
+            order=order,
+            orderStatus=types.SimpleNamespace(status=status, filled=0),
         )
+        self.trades.append(self.trade)
         return self.trade
 
     def waitOnUpdate(self, timeout=0):
@@ -570,12 +597,49 @@ def test_a_startup_sync_that_timed_out_does_not_connect(tws):
 
 
 def test_positions_come_from_tws_now_not_the_startup_cache(tws):
-    def position(account, symbol, shares):
-        contract = types.SimpleNamespace(symbol=symbol, secType="STK", conId=1)
-        return types.SimpleNamespace(account=account, contract=contract, position=shares)
-
-    tws.live = [position("DU1", "SPY", 10), position("DU2", "IEF", 5), position("DU1", "IEF", 0)]
+    tws.live = [ib_position("SPY", 10), ib_position("IEF", 5, "DU2"), ib_position("IEF", 0)]
     assert ibkr.IBKR().positions() == {"SPY": 10}
+
+
+@pytest.mark.parametrize("accounts", [[], ["DU1", "DU2"]], ids=["none", "two"])
+def test_a_login_without_exactly_one_account_refuses(tws, accounts):
+    tws.accounts = accounts
+    with pytest.raises(plan.Refused):
+        ibkr.IBKR()
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [[cash_value("5000", "CAD")], [cash_value("5000"), cash_value("5000", "EUR")], []],
+    ids=["cad", "two-currencies", "none"],
+)
+def test_cash_is_one_usd_total_or_refuses(tws, summary):
+    broker = ibkr.IBKR()
+    assert broker.cash() == 100_000.0
+    tws.summary = summary
+    with pytest.raises(plan.Refused):
+        broker.cash()
+
+
+def test_ibkr_places_tagged_moc_orders_and_a_rerun_after_sells_places_none(tws):
+    tws.live, tws.summary = [ib_position("SPY", 200)], [cash_value("0")]  # 100,000 all in SPY
+    broker = ibkr.IBKR()
+    target = dataclasses.replace(TARGET, weights=pd.Series({"IEF": 1.0}))
+    runs = [
+        ibkr.run(broker, "paper", target, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
+        for _ in range(2)
+    ]
+    assert runs == [[Order("SPY", -200), Order("IEF", 980)], []]
+    assert broker.pending(REF) == {"SPY": -200, "IEF": 980}
+    sent = [(t.contract.symbol, t.contract.currency, vars(t.order)) for t in tws.trades]
+    moc = {"orderType": "MOC", "tif": "DAY", "orderRef": REF, "account": "DU1"}
+    assert sent == [
+        ("SPY", "USD", {"action": "SELL", "totalQuantity": 200, **moc}),
+        ("IEF", "USD", {"action": "BUY", "totalQuantity": 980, **moc}),
+    ]
+    # whatIf vetted the same contracts and orders, untagged.
+    vetted = [(c.symbol, o.action, o.totalQuantity, o.orderRef) for c, o in tws.what_ifs]
+    assert vetted == [("SPY", "SELL", 200, ""), ("IEF", "BUY", 980, "")]
 
 
 @pytest.mark.parametrize(
