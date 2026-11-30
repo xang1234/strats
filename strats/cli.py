@@ -79,7 +79,7 @@ def _trade(portfolio: str, dry_run: bool, registry: dict) -> int:
         broker = ibkr.IBKR()
         try:
             now = partial(datetime.now, ibkr.NEW_YORK)  # read again before each order
-            ibkr.run(broker, portfolio, target, instruments, closes, now, dry_run)
+            ibkr.run(broker, portfolio, target, instruments, closes, today, now, dry_run)
         finally:
             broker.disconnect()
     except (plan.Refused, gates.GateRefused, data.DataIntegrityError) as refused:

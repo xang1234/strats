@@ -190,6 +190,7 @@ def test_nothing_imports_ib_async():
 
 NY = ibkr.NEW_YORK
 MONDAY_3PM = datetime(2026, 11, 30, 15, 0, tzinfo=NY)
+MONDAY = MONDAY_3PM.date()
 REF = "strats-paper-2026-11-30"
 INSTRUMENTS = plan.instruments(
     {"SPY": {"primary_exchange": "ARCA"}, "IEF": {"primary_exchange": "NASDAQ"}}
@@ -257,7 +258,9 @@ class FakeIB:
 
 
 def trade(fake, dry_run=False, target=TARGET, instruments=INSTRUMENTS, closes=CLOSE_FRAME):
-    return ibkr.run(fake, "paper", target, instruments, closes, lambda: fake.now, dry_run)
+    return ibkr.run(
+        fake, "paper", target, instruments, closes, fake.now.date(), lambda: fake.now, dry_run
+    )
 
 
 def test_a_dry_run_plans_the_batch_and_places_nothing():
@@ -718,14 +721,32 @@ def test_a_holding_named_like_an_instrument_but_another_contract_refuses(tws, he
     tws.live = [held]
     target = dataclasses.replace(TARGET, weights=pd.Series({"SPY": 0.0}))
     with pytest.raises(plan.Refused):  # not the USD stock instruments.toml names, so not held
-        ibkr.run(ibkr.IBKR(), "paper", target, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
+        ibkr.run(
+            ibkr.IBKR(),
+            "paper",
+            target,
+            INSTRUMENTS,
+            CLOSE_FRAME,
+            MONDAY,
+            lambda: MONDAY_3PM,
+            False,
+        )
     assert tws.trades == []
 
 
 def test_a_tagged_order_on_another_listing_refuses(tws):
     tws.trades = [ib_trade("SPY", 117, REF, currency="CAD")]  # not the SPY instruments.toml names
     with pytest.raises(plan.Refused):  # rather than count as the USD SPY buy and skip it
-        ibkr.run(ibkr.IBKR(), "paper", TARGET, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
+        ibkr.run(
+            ibkr.IBKR(),
+            "paper",
+            TARGET,
+            INSTRUMENTS,
+            CLOSE_FRAME,
+            MONDAY,
+            lambda: MONDAY_3PM,
+            False,
+        )
     assert len(tws.trades) == 1
 
 
@@ -756,7 +777,9 @@ def test_ibkr_places_tagged_moc_orders_and_a_rerun_after_sells_places_none(tws):
     for _ in range(2):  # each `strats trade` connects anew
         broker = ibkr.IBKR()
         runs.append(
-            ibkr.run(broker, "paper", target, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
+            ibkr.run(
+                broker, "paper", target, INSTRUMENTS, CLOSE_FRAME, MONDAY, lambda: MONDAY_3PM, False
+            )
         )
         broker.disconnect()
     assert runs == [[Order("SPY", -200), Order("IEF", 980)], []]

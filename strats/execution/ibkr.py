@@ -39,23 +39,25 @@ def run(
     target: plan.Target,
     instruments: Mapping[str, Instrument],
     closes: pd.DataFrame,
+    today: date,
     now: Callable[[], datetime],
     dry_run: bool,
 ) -> list[Order]:
     """Plan today's market-on-close batch and place it unless dry_run. Returns the batch.
 
     broker is IBKR or a fake with the same methods, closes the instruments' daily closes through
-    yesterday, and now the wall clock. Raises Refused, with nothing placed, for an account that is
+    yesterday, today the New York date the target was planned for, which names the ref and the
+    sessions, and now the wall clock. Raises Refused, with nothing placed, for an account that is
     not paper, an open order strats did not place today, a holding or symbol outside instruments,
     data that does not end at the previous session, a NAV at or below zero, a non-trading day, a
     time past the batch's earliest cutoff, or any order whatIf rejects. A dry run makes every
-    check. The clock is read again just before each order, and a run that reaches the cutoff
-    raises Refused naming the orders it placed. Runs never overlap, as IBKR connects on CLIENT_ID.
+    check. The clock is read again just before each order, and a run that reaches the cutoff or
+    leaves today raises Refused naming the orders it placed. Runs never overlap, as IBKR connects
+    on CLIENT_ID.
     """
     account = broker.account()
     if not account.startswith(PAPER_PREFIX):
         raise Refused(f"account {account} is not a paper account (ids start {PAPER_PREFIX})")
-    today = now().astimezone(NEW_YORK).date()
     ref = order_ref(portfolio, today)
     positions, pending = broker.positions(instruments), broker.pending(ref, instruments)
     targeted = {s for s, w in target.weights.items() if w}
@@ -100,10 +102,11 @@ def run(
         print("dry run: placed nothing")
         return batch
     for placed, o in enumerate(batch):
-        if now() >= cutoff:  # the last call before the submit, so nothing slow sits between
+        at = now().astimezone(NEW_YORK)  # the last call before the submit: nothing slow between
+        if at >= cutoff or at.date() != today:
             raise Refused(
-                f"reached the cutoff {cutoff:%H:%M} New York time; "
-                f"placed {batch[:placed]}, did not place {batch[placed:]}"
+                f"the clock reads {at:%Y-%m-%d %H:%M} New York time, not {today} before "
+                f"{cutoff:%H:%M}; placed {batch[:placed]}, did not place {batch[placed:]}"
             )
         broker.place(instruments[o.symbol], o, ref)
     print(f"placed {len(batch)} market-on-close orders tagged {ref}")
