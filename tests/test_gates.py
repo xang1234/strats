@@ -691,6 +691,23 @@ def test_trade_refuses_a_sleeve_whose_gated_file_now_has_another_id(repo, tmp_pa
     assert fake.open == []
 
 
+def test_trade_refuses_a_shallow_clone(repo, tmp_path, monkeypatch):
+    write(repo)
+    commit(repo, "2016-06-01")
+    (repo / "notes.txt").write_text("unrelated\n")
+    commit(repo, "2017-01-03")
+    clone = tmp_path / "shallow"
+    git(tmp_path, "clone", "-q", "--depth", "1", f"file://{repo}", str(clone))
+    monkeypatch.chdir(tmp_path)
+    write_trade_config(tmp_path, {"dummy": 1.0}, ["AAA"])
+    monkeypatch.setattr(cli, "discover", lambda: {"dummy": load_strategy(clone / "dummy.py")})
+    frame = pd.DataFrame({"AAA": 100.0}, index=pd.date_range(end="2026-11-27", periods=5))
+    fake = FakeIB()
+
+    assert strats_trade(monkeypatch, fake, lambda symbols, start, end: frame) == 2
+    assert fake.open == []
+
+
 def test_an_untracked_strategy_refuses_when_git_hides_untracked_files(repo):
     git(repo, "config", "status.showUntrackedFiles", "no")
     commit(repo, "2016-06-01")
