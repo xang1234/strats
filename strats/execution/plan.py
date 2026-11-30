@@ -181,12 +181,12 @@ def orders(
     wanted = {s for s, w in target_weights.items() if w} | {s for s, q in positions.items() if q}
     deltas = {s: target_weights.get(s, 0.0) * nav / prices[s] - positions.get(s, 0) for s in wanted}
     sells = big_enough({s: d for s, d in deltas.items() if d < 0})
-    cash = (
-        nav * (1 - CASH_BUFFER)
-        - sum(q * prices[s] for s, q in positions.items())
-        - sum(q * prices[s] for s, q in sells.items())
+    # fsum: an exact sum, so set and dict order, which change between processes, cannot move a
+    # share across a whole-share boundary and make a rerun refuse its own pending orders.
+    cash = nav * (1 - CASH_BUFFER) - math.fsum(
+        q * prices[s] for batch in (positions, sells) for s, q in batch.items()
     )
-    buy_value = sum(d * prices[s] for s, d in deltas.items() if d > 0)
+    buy_value = math.fsum(d * prices[s] for s, d in deltas.items() if d > 0)
     scale = min(1.0, max(cash, 0.0) / buy_value) if buy_value else 0.0
     day = {**sells, **big_enough({s: d * scale for s, d in deltas.items() if d > 0})}
     if off := {s: q for s, q in pending.items() if q and q != day.get(s, 0)}:

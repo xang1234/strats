@@ -54,8 +54,8 @@ def run(
     sessions, and now the wall clock. Raises Refused, with nothing placed, for an account that is
     not paper, an open order strats did not place today, a holding or symbol outside instruments,
     pending sells the holdings do not cover, data that does not end at the previous session, a NAV
-    at or below zero, a non-trading day, a time past the batch's earliest cutoff, or any order
-    whatIf rejects. A dry run makes every check. The clock is read again just before each order,
+    at or below zero, a non-trading day, a time past the batch's earliest cutoff, any order
+    whatIf rejects, or pending orders that change during preflight. A dry run makes every check. The clock is read again just before each order,
     and a run that reaches the cutoff or leaves today raises Refused naming the orders it placed.
     Runs never overlap, as IBKR connects on CLIENT_ID.
     """
@@ -84,7 +84,7 @@ def run(
     # ponytail: NAV at yesterday's closes, not live NetLiquidation, so every run in a day plans
     # from the same NAV and a rerun nets to zero against its own pending orders.
     prices = closes.iloc[-1]
-    nav = broker.cash() + sum(q * prices[s] for s, q in positions.items())
+    nav = broker.cash() + math.fsum(q * prices[s] for s, q in positions.items())
     if nav <= 0:
         raise Refused(f"NAV {nav:,.0f} at last closes is not positive")
     batch = plan.orders(target.weights, nav, positions, pending, prices)
@@ -102,18 +102,26 @@ def run(
     rejected = {o.symbol: why for o in batch if (why := broker.what_if(instruments[o.symbol], o))}
     if rejected:
         raise Refused(f"whatIf rejected {rejected}; placed none of the batch")
-    if now() >= cutoff:  # after whatIf, which can take seconds an order, so a dry run sees it too
-        raise Refused(f"past the market-on-close cutoff {cutoff:%H:%M} New York time")
-    if dry_run:
-        print("dry run: placed nothing")
-        return batch
-    for placed, o in enumerate(batch):
-        at = now().astimezone(NEW_YORK)  # the last call before the submit: nothing slow between
+
+    def check_clock(placed: int) -> None:
+        at = now().astimezone(NEW_YORK)
         if at >= cutoff or at.date() != today:
             raise Refused(
                 f"the clock reads {at:%Y-%m-%d %H:%M} New York time, not {today} before "
                 f"{cutoff:%H:%M}; placed {batch[:placed]}, did not place {batch[placed:]}"
             )
+
+    # The plan spends pending sells' proceeds, so a pending order TWS cancelled or filled during
+    # preflight leaves its buys unfunded. Read before any place: see pending's docstring.
+    # ponytail: a cancel after this read still slips through; whatIf per buy is the last guard.
+    if (now_pending := broker.pending(ref, instruments)) != pending:
+        raise Refused(f"pending orders changed from {pending} to {now_pending}; placed none")
+    check_clock(0)  # after whatIf and that read, which take seconds, so a dry run sees it too
+    if dry_run:
+        print("dry run: placed nothing")
+        return batch
+    for placed, o in enumerate(batch):
+        check_clock(placed)  # the last call before the submit: nothing slow between
         broker.place(instruments[o.symbol], o, ref)
     print(f"placed {len(batch)} market-on-close orders tagged {ref}")
     return batch
