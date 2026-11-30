@@ -150,8 +150,9 @@ def target(
 
 
 def should_trade(target: Target, positions: Mapping[str, float]) -> bool:
-    """True on a sleeve's fill day, or while the account holds none of the universe or none of
-    an idle sleeve's universe.
+    """True on a sleeve's fill day, or while the target asks for some of the universe, or of an
+    idle sleeve's universe, and the account holds none of it. A sleeve whose row is all cash is
+    deployed while it holds nothing.
 
     Pending orders do not count as held: a first deployment that stopped mid-batch finishes on any
     day's rerun, and orders() nets what is already pending. Never true with no eligible sleeve: an
@@ -162,8 +163,9 @@ def should_trade(target: Target, positions: Mapping[str, float]) -> bool:
         return False
     # ponytail: a missed fill day (refused, or not run) waits for the sleeve's next row, and a
     # dropped sleeve's holdings sell at the next rebalance. Add a catch-up rule if either bites.
-    return target.fills_today or not all(
-        any(positions.get(s, 0) for s in u) for u in (target.universe, *target.idle)
+    return target.fills_today or any(
+        any(target.weights.get(s, 0) for s in u) and not any(positions.get(s, 0) for s in u)
+        for u in (target.universe, *target.idle)
     )
 
 

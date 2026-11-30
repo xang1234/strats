@@ -1209,3 +1209,13 @@ def test_sleeves_that_share_a_symbol_are_never_idle():
     daily = book({"2026-11-25": {"IEF": 1.0}, "2026-11-27": {"SPY": 1.0}}, 0.5)
     target = plan.target([monthly, daily])
     assert target.idle == () and target.weights["SPY"] == 1.0
+
+
+def test_an_idle_sleeve_in_cash_is_deployed_and_triggers_no_trade():
+    # Monthly sleeve all cash since 11-25; the other sleeve has no new row either.
+    cash = book({"2026-11-25": {"SPY": 0.0}}, 0.5, universe=("SPY",))
+    quiet = book({"2026-11-25": {"IEF": 1.0}}, 0.5, universe=("IEF",))
+    target = plan.target([cash, quiet])
+    assert not target.fills_today and len(target.idle) == 2
+    assert plan.should_trade(target, {"IEF": 500}) is False
+    assert plan.should_trade(target, {}) is True  # IEF's row is not deployed yet
