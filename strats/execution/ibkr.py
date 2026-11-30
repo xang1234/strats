@@ -45,8 +45,9 @@ def run(
     not paper, an open order strats did not place today, a holding or symbol outside instruments,
     data that does not end at the previous session, a NAV at or below zero, a non-trading day, a
     time past the batch's earliest cutoff, or any order whatIf rejects. A dry run makes every
-    check. The clock is read again before each order, and a run that reaches the cutoff mid-batch
-    raises Refused naming the orders it placed.
+    check. The clock and the ref's pending orders are read again before each order, and a run
+    that reaches the cutoff, or finds orders it did not place under its ref, raises Refused naming
+    the orders it placed.
     """
     account = broker.account()
     if not account.startswith(PAPER_PREFIX):
@@ -95,13 +96,17 @@ def run(
     if dry_run:
         print("dry run: placed nothing")
         return batch
+    # ponytail: a re-read before each submit shrinks a concurrent run's window to one read-place
+    # gap but cannot close it. Lock per account across processes if runs ever overlap on purpose.
+    expected = dict(pending)
     for placed, o in enumerate(batch):
+        unplaced = f"placed {batch[:placed]}, did not place {batch[placed:]}"
         if now() >= cutoff:
-            raise Refused(
-                f"reached the cutoff {cutoff:%H:%M} New York time after placing {batch[:placed]}; "
-                f"did not place {batch[placed:]}"
-            )
+            raise Refused(f"reached the cutoff {cutoff:%H:%M} New York time; {unplaced}")
+        if broker.pending(ref) != expected:
+            raise Refused(f"another run changed the orders tagged {ref}; {unplaced}")
         broker.place(instruments[o.symbol], o, ref)
+        expected[o.symbol] = expected.get(o.symbol, 0) + o.quantity
     print(f"placed {len(batch)} market-on-close orders tagged {ref}")
     return batch
 
