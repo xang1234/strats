@@ -65,7 +65,8 @@ def sleeves(doc: Mapping) -> list[Sleeve]:
             raise Refused(f"sleeve {sleeve_id!r} share must be in (0, 1], got {share!r}")
     if sum(table.values()) > 1 + 1e-9:
         raise Refused(f"sleeve shares sum to {sum(table.values())}, above 1")
-    return [Sleeve(sleeve_id, float(share)) for sleeve_id, share in table.items()]
+    # Sorted, so the blend's float sum, and every share it rounds, ignores the file's order.
+    return [Sleeve(sleeve_id, float(share)) for sleeve_id, share in sorted(table.items())]
 
 
 def instruments(doc: Mapping) -> dict[str, Instrument]:

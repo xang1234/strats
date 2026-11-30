@@ -54,9 +54,10 @@ def run(
     sessions, and now the wall clock. Raises Refused, with nothing placed, for an account that is
     not paper, an open order strats did not place today, a holding or symbol outside instruments,
     pending sells the holdings do not cover, data that does not end at the previous session, a NAV
-    at or below zero, a non-trading day, a time past the batch's earliest cutoff, any order
-    whatIf rejects, or pending orders that change during preflight. A dry run makes every check. The clock is read again just before each order,
-    and a run that reaches the cutoff or leaves today raises Refused naming the orders it placed.
+    at or below zero, a non-trading day, a time past the batch's earliest cutoff, or any order
+    whatIf rejects. A dry run makes every check. Pending orders and the clock are read again just
+    before each order, and a run whose pending orders changed, or that reaches the cutoff or leaves
+    today, raises Refused naming the orders it placed.
     Runs never overlap, as IBKR connects on CLIENT_ID.
     """
     account = broker.account()
@@ -111,18 +112,24 @@ def run(
                 f"{cutoff:%H:%M}; placed {batch[:placed]}, did not place {batch[placed:]}"
             )
 
-    # The plan spends pending sells' proceeds, so a pending order TWS cancelled or filled during
-    # preflight leaves its buys unfunded. Read before any place: see pending's docstring.
-    # ponytail: a cancel after this read still slips through; whatIf per buy is the last guard.
-    if (now_pending := broker.pending(ref, instruments)) != pending:
-        raise Refused(f"pending orders changed from {pending} to {now_pending}; placed none")
-    check_clock(0)  # after whatIf and that read, which take seconds, so a dry run sees it too
+    check_clock(0)  # after whatIf, which takes seconds an order, so a dry run sees it too
     if dry_run:
         print("dry run: placed nothing")
         return batch
+    expected = dict(pending)
     for placed, o in enumerate(batch):
+        # The buys spend the sells' proceeds, so a pending or just-placed order TWS cancelled or
+        # stopped holding stops the batch before the next order goes in.
+        # ponytail: a cancel after the last order, at the auction, can still leave a buy unfunded;
+        # the next run plans from the cash that left.
+        if (now_pending := broker.pending(ref, instruments)) != expected:
+            raise Refused(
+                f"pending orders changed from {expected} to {now_pending}; "
+                f"placed {batch[:placed]}, did not place {batch[placed:]}"
+            )
         check_clock(placed)  # the last call before the submit: nothing slow between
         broker.place(instruments[o.symbol], o, ref)
+        expected[o.symbol] = expected.get(o.symbol, 0) + o.quantity
     print(f"placed {len(batch)} market-on-close orders tagged {ref}")
     return batch
 
@@ -143,16 +150,20 @@ def pending_quantities(trades: Iterable, ref: str, symbols: Mapping[int, str]) -
     """Signed unfilled shares per symbol across live ib_async Trades, all of which carry ref, keyed
     like positions by symbol_of(contract, symbols).
 
-    Raises Refused when a live order has any other orderRef, empty included: TWS reports orders
+    Raises Refused when a live order is not one TWS holds for the close (PendingSubmit,
+    PendingCancel and the like), as it can neither fund nor fill the plan, when a live order has
+    any other orderRef, empty included: TWS reports orders
     from other clients, manual orders and some orders after a restart with no ref, and strats
     cannot net what it cannot attribute. Also raises when one symbol has unfilled buys and sells,
     so each value is one direction's gross shares and pending sells never hide behind buys.
     """
     out: dict[str, float] = {}
-    foreign, both_ways = [], set()
+    foreign, both_ways, unsettled = [], set(), []
     for t in trades:
         if t.orderStatus.status in DONE:
             continue
+        if t.orderStatus.status not in ACCEPTED:
+            unsettled.append(f"{t.order.action} {t.contract.symbol} {t.orderStatus.status}")
         if t.order.orderRef != ref:
             foreign.append(f"{t.order.action} {t.contract.symbol} ref {t.order.orderRef!r}")
             continue
@@ -163,6 +174,8 @@ def pending_quantities(trades: Iterable, ref: str, symbols: Mapping[int, str]) -
         out[key] = out.get(key, 0) + left
     if foreign:
         raise Refused(f"open orders not placed by this run's ref {ref}: {foreign}; cancel them")
+    if unsettled:
+        raise Refused(f"orders TWS does not hold for the close: {unsettled}; rerun once settled")
     if both_ways:
         raise Refused(f"{sorted(both_ways)} have pending buys and sells; cancel one side in TWS")
     return out
@@ -270,8 +283,8 @@ class IBKR:
         return held
 
     def pending(self, ref: str, instruments: Mapping[str, Instrument]) -> dict[str, float]:
-        """pending_quantities of every open order. Read it before this connection places: ib_async
-        keeps the conId-less contract place() sent on the orders it placed, and those refuse."""
+        """pending_quantities of every open order, including the ones this connection placed:
+        place() sends the resolved contract, so ib_async keeps its conId on them."""
         return pending_quantities(self.ib.reqAllOpenOrders(), ref, self._symbols(instruments))
 
     def previous_session(self, instrument: Instrument, today: date) -> date:
@@ -306,7 +319,7 @@ class IBKR:
     def place(self, instrument: Instrument, order: Order, ref: str) -> None:
         """Place one order and return once TWS holds it for the close, else raise."""
         trade = self.ib.placeOrder(
-            self._contract(instrument),
+            self._details(instrument).contract,
             self._ib_async.Order(**moc_order_fields(order, ref, self._account)),
         )
         deadline = clock.monotonic() + ACK_SECONDS
