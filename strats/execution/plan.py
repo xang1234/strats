@@ -168,9 +168,10 @@ def orders(
     trades under min_notional skipped and buys scaled to the cash left after the plan's sells less
     CASH_BUFFER of nav. Positions, cash and nav hold still until the close fills, so every run in a
     day makes the same plan and orders only what pending orders lack. pending holds one direction
-    per symbol (ibkr.pending_quantities). Raises Refused when an order would go opposite a pending
-    one, which the operator cancels in TWS before a rerun, or when shares held now would not cover
-    the pending sells, and then every new sell, whatever min_notional drops.
+    per symbol (ibkr.pending_quantities). Each run places its orders whole, so a symbol's pending
+    order is the plan's, and the plan's buys fit its cash. Raises Refused when a pending order is
+    any other, however small, which the operator cancels in TWS before a rerun, or when shares held
+    now would not cover the pending sells, and then every new sell, whatever min_notional drops.
     """
     if uncovered := {s: q for s, q in pending.items() if q < 0 and positions.get(s, 0) + q < 0}:
         raise Refused(f"pending sells {uncovered} exceed shares held {dict(positions)}")
@@ -190,9 +191,9 @@ def orders(
     buy_value = sum(d * prices[s] for s, d in deltas.items() if d > 0)
     scale = min(1.0, max(cash, 0.0) / buy_value) if buy_value else 0.0
     day = {**sells, **big_enough({s: d * scale for s, d in deltas.items() if d > 0})}
-    todo = big_enough({s: day.get(s, 0) - pending.get(s, 0) for s in {*day, *pending}})
-    if against := {s: q for s, q in todo.items() if q * pending.get(s, 0) < 0}:
-        raise Refused(f"orders {against} oppose pending {pending}; cancel those in TWS, then rerun")
+    if off := {s: q for s, q in pending.items() if q and q != day.get(s, 0)}:
+        raise Refused(f"pending {off} is not the plan {day}; cancel those in TWS, then rerun")
+    todo = {s: q for s, q in day.items() if not pending.get(s)}
     owned = {s: positions.get(s, 0) + min(pending.get(s, 0), 0) for s in todo}
     if short := {s: q for s, q in todo.items() if q < 0 and owned[s] + q < 0}:
         raise Refused(f"sells {short} exceed shares held less pending sells {pending}")
