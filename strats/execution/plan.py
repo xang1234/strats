@@ -78,6 +78,8 @@ def instruments(doc: Mapping) -> dict[str, Instrument]:
             raise Refused(f"instrument {symbol!r}: {bad}") from bad
         if not isinstance(parsed[symbol].moc_cutoff, time):
             raise Refused(f"instrument {symbol!r}: moc_cutoff must be a TOML time like 15:45:00")
+        if parsed[symbol].currency != "USD":  # NAV, cash and orders are all sized in USD
+            raise Refused(f"instrument {symbol!r}: currency must be USD")
     return parsed
 
 

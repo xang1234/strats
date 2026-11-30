@@ -88,11 +88,11 @@ def run(
         min(datetime.combine(today, instruments[s].moc_cutoff, NEW_YORK), end - EARLY_CLOSE_MARGIN)
         for s, end in bells.items()
     )
-    if now() >= cutoff:
-        raise Refused(f"past the market-on-close cutoff {cutoff:%H:%M} New York time")
     rejected = {o.symbol: why for o in batch if (why := broker.what_if(instruments[o.symbol], o))}
     if rejected:
         raise Refused(f"whatIf rejected {rejected}; placed none of the batch")
+    if now() >= cutoff:  # after whatIf, which can take seconds an order, so a dry run sees it too
+        raise Refused(f"past the market-on-close cutoff {cutoff:%H:%M} New York time")
     if dry_run:
         print("dry run: placed nothing")
         return batch
@@ -159,7 +159,7 @@ def what_if_problem(state) -> str | None:
         return f"whatIf status is {state.status or 'empty'}"
     try:
         margin, equity = float(state.initMarginAfter), float(state.equityWithLoanAfter)
-    except ValueError:
+    except (TypeError, ValueError):  # None or not a number
         margin = equity = math.nan
     if not all(math.isfinite(v) and v != UNSET_DOUBLE for v in (margin, equity)):
         return "whatIf sent no initMarginAfter or equityWithLoanAfter"
