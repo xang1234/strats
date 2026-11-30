@@ -17,3 +17,98 @@ primary_exchange = "ARCA"
 
 [DBC]
 primary_exchange = "ARCA"
+
+# zarattini-industry-trend: SPDR sector and industry ETFs, all listed on NYSE Arca.
+
+[XLF]
+primary_exchange = "ARCA"
+
+[XLK]
+primary_exchange = "ARCA"
+
+[XLE]
+primary_exchange = "ARCA"
+
+[XLV]
+primary_exchange = "ARCA"
+
+[XLI]
+primary_exchange = "ARCA"
+
+[XBI]
+primary_exchange = "ARCA"
+
+[XLU]
+primary_exchange = "ARCA"
+
+[XLP]
+primary_exchange = "ARCA"
+
+[XLY]
+primary_exchange = "ARCA"
+
+[KRE]
+primary_exchange = "ARCA"
+
+[XLB]
+primary_exchange = "ARCA"
+
+[XLC]
+primary_exchange = "ARCA"
+
+[XRT]
+primary_exchange = "ARCA"
+
+[XOP]
+primary_exchange = "ARCA"
+
+[XLRE]
+primary_exchange = "ARCA"
+
+[XHB]
+primary_exchange = "ARCA"
+
+[KBE]
+primary_exchange = "ARCA"
+
+[XME]
+primary_exchange = "ARCA"
+
+[KIE]
+primary_exchange = "ARCA"
+
+[XSD]
+primary_exchange = "ARCA"
+
+[XAR]
+primary_exchange = "ARCA"
+
+[XES]
+primary_exchange = "ARCA"
+
+[KCE]
+primary_exchange = "ARCA"
+
+[XNTK]
+primary_exchange = "ARCA"
+
+[XHE]
+primary_exchange = "ARCA"
+
+[XSW]
+primary_exchange = "ARCA"
+
+[XPH]
+primary_exchange = "ARCA"
+
+[XTN]
+primary_exchange = "ARCA"
+
+[XHS]
+primary_exchange = "ARCA"
+
+[XITK]
+primary_exchange = "ARCA"
+
+[XTL]
+primary_exchange = "ARCA"

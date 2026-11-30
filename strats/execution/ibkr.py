@@ -93,8 +93,9 @@ def run(
     nav = broker.cash() + math.fsum(q * prices[s] for s, q in positions.items())
     if nav <= 0:
         raise Refused(f"NAV {nav:,.0f} at last closes is not positive")
-    batch = plan.orders(target.weights, nav, positions, pending, prices)
-    _print_plan(ref, nav, target, positions, pending, prices, batch)
+    weights = plan.hold(target, positions, prices, nav)
+    batch = plan.orders(weights, nav, positions, pending, prices)
+    _print_plan(ref, nav, weights, positions, pending, prices, batch)
     if not batch:
         return []
 
@@ -151,14 +152,14 @@ def run(
     return batch
 
 
-def _print_plan(ref, nav, target, positions, pending, prices, batch) -> None:
+def _print_plan(ref, nav, weights, positions, pending, prices, batch) -> None:
     by_symbol = {o.symbol: o.quantity for o in batch}
-    symbols = sorted({*positions, *pending, *(s for s, w in target.weights.items() if w)})
+    symbols = sorted({*positions, *pending, *(s for s, w in weights.items() if w)})
     print(f"{ref}  nav {nav:,.0f} at last closes")
     print(f"{'symbol':<8}{'target':>8}{'held':>10}{'pending':>10}{'close':>10}{'order':>10}")
     for s in symbols:
         print(
-            f"{s:<8}{target.weights.get(s, 0.0):>8.3f}{positions.get(s, 0):>10g}"
+            f"{s:<8}{weights.get(s, 0.0):>8.3f}{positions.get(s, 0):>10g}"
             f"{pending.get(s, 0):>10g}{prices[s]:>10.2f}{by_symbol.get(s, 0):>+10d}"
         )
 
