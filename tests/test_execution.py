@@ -105,6 +105,19 @@ def test_pending_sells_above_the_holding_refuse_when_the_rest_is_under_the_minim
         plan.orders({"SPY": 1.0}, 100_000, {"IEF": 100}, {"IEF": -101}, prices)
 
 
+def test_a_pending_order_under_the_minimum_still_counts():
+    # 1,000 cash with a $99 SPY buy pending. The plan wants no SPY and 10 IEF at 98 ($980), so
+    # placing IEF beside the pending SPY would commit 1,079.
+    prices = {"SPY": 99.0, "IEF": 98.0}
+    with pytest.raises(plan.Refused):
+        plan.orders({"IEF": 1.0}, 1_000, {}, {"SPY": 1}, prices)
+    # 802 cash and 2 SPY with one SPY sell pending. The plan sells both to buy the same IEF, and
+    # the second $99 share is under the minimum, so placing IEF would leave 802 + 99 - 980 = -79.
+    with pytest.raises(plan.Refused):
+        plan.orders({"IEF": 1.0}, 1_000, {"SPY": 2}, {"SPY": -1}, prices)
+    assert plan.orders({"IEF": 1.0}, 1_000, {}, {}, prices) == [Order("IEF", 10)]
+
+
 def test_orders_under_the_minimum_notional_are_skipped():
     prices = {"IEF": 50.0}  # 50% of 100,000 is 1,000 shares
     assert plan.orders({"IEF": 0.5}, 100_000, {"IEF": 999}, {}, prices) == []  # $50
