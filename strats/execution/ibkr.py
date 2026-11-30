@@ -57,7 +57,7 @@ def run(
         raise Refused(f"account {account} is not a paper account (ids start {PAPER_PREFIX})")
     today = now().astimezone(NEW_YORK).date()
     ref = order_ref(portfolio, today)
-    positions, pending = broker.positions(instruments), broker.pending(ref)
+    positions, pending = broker.positions(instruments), broker.pending(ref, instruments)
     targeted = {s for s, w in target.weights.items() if w}
     # ponytail: the account is strats' alone, so a holding it cannot price refuses the run.
     if unknown := sorted({*positions, *pending, *targeted, *target.universe} - set(instruments)):
@@ -122,8 +122,9 @@ def _print_plan(ref, nav, target, positions, pending, prices, batch) -> None:
         )
 
 
-def pending_quantities(trades: Iterable, ref: str) -> dict[str, float]:
-    """Signed unfilled shares per symbol across live ib_async Trades, all of which carry ref.
+def pending_quantities(trades: Iterable, ref: str, symbols: Mapping[int, str]) -> dict[str, float]:
+    """Signed unfilled shares per symbol across live ib_async Trades, all of which carry ref, keyed
+    like positions by symbol_of(contract, symbols).
 
     Raises Refused when a live order has any other orderRef, empty included: TWS reports orders
     from other clients, manual orders and some orders after a restart with no ref, and strats
@@ -138,11 +139,11 @@ def pending_quantities(trades: Iterable, ref: str) -> dict[str, float]:
         if t.order.orderRef != ref:
             foreign.append(f"{t.order.action} {t.contract.symbol} ref {t.order.orderRef!r}")
             continue
-        sign = 1 if t.order.action == "BUY" else -1
+        sign, key = 1 if t.order.action == "BUY" else -1, symbol_of(t.contract, symbols)
         left = sign * (t.order.totalQuantity - t.orderStatus.filled)
-        if out.get(t.contract.symbol, 0) * left < 0:
-            both_ways.add(t.contract.symbol)
-        out[t.contract.symbol] = out.get(t.contract.symbol, 0) + left
+        if out.get(key, 0) * left < 0:
+            both_ways.add(key)
+        out[key] = out.get(key, 0) + left
     if foreign:
         raise Refused(f"open orders not placed by this run's ref {ref}: {foreign}; cancel them")
     if both_ways:
@@ -251,8 +252,10 @@ class IBKR:
                 held[key] = held.get(key, 0) + p.position
         return held
 
-    def pending(self, ref: str) -> dict[str, float]:
-        return pending_quantities(self.ib.reqAllOpenOrders(), ref)
+    def pending(self, ref: str, instruments: Mapping[str, Instrument]) -> dict[str, float]:
+        """pending_quantities of every open order. Read it before this connection places: ib_async
+        keeps the conId-less contract place() sent on the orders it placed, and those refuse."""
+        return pending_quantities(self.ib.reqAllOpenOrders(), ref, self._symbols(instruments))
 
     def previous_session(self, instrument: Instrument, today: date) -> date:
         """The contract's last trading session before today, from IBKR's historical schedule."""

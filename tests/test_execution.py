@@ -222,8 +222,9 @@ class FakeIB:
     def positions(self, instruments):
         return dict(self.held)
 
-    def pending(self, ref):
-        return ibkr.pending_quantities([ib_trade(*o) for o in self.open], ref)
+    def pending(self, ref, instruments):
+        symbols = {listing(s): s for s in instruments}
+        return ibkr.pending_quantities([ib_trade(*o) for o in self.open], ref, symbols)
 
     def previous_session(self, instrument, today):
         return self.previous
@@ -417,12 +418,13 @@ def test_pending_counts_unfilled_shares_of_live_orders_tagged_today():
         ib_trade("IEF", -7, REF, status="Cancelled"),
         ib_trade("SPY", 5, "", status="Filled"),  # done orders are history, whatever their ref
     ]
-    assert ibkr.pending_quantities(trades, REF) == {"SPY": 120, "IEF": -40}
+    symbols = {listing("SPY"): "SPY", listing("IEF"): "IEF"}
+    assert ibkr.pending_quantities(trades, REF, symbols) == {"SPY": 120, "IEF": -40}
     for ref in ("", "strats-paper-2026-11-27", "strats-live-2026-11-30"):
         with pytest.raises(plan.Refused):
-            ibkr.pending_quantities([*trades, ib_trade("SPY", 9, ref)], REF)
+            ibkr.pending_quantities([*trades, ib_trade("SPY", 9, ref)], REF, symbols)
     with pytest.raises(plan.Refused):  # a buy and a sell on one symbol do not net
-        ibkr.pending_quantities([*trades, ib_trade("SPY", -60, REF)], REF)
+        ibkr.pending_quantities([*trades, ib_trade("SPY", -60, REF)], REF, symbols)
 
 
 def test_pending_sells_count_gross_so_sells_never_exceed_holdings():
@@ -604,8 +606,10 @@ class FakeTWS:
 
     def placeOrder(self, contract, order):
         status = getattr(self, "first_status", "PendingSubmit")
+        # The next connection's sync reports the contract TWS resolved, with its conId.
+        resolved = listing(contract.symbol, contract.secType, contract.currency)
         self.trade = types.SimpleNamespace(
-            contract=contract,
+            contract=types.SimpleNamespace(**vars(contract), conId=resolved),
             order=order,
             orderStatus=types.SimpleNamespace(status=status, filled=0),
         )
@@ -697,14 +701,16 @@ def test_cash_is_one_usd_total_or_refuses(tws, summary):
 
 def test_ibkr_places_tagged_moc_orders_and_a_rerun_after_sells_places_none(tws):
     tws.live, tws.summary = [ib_position("SPY", 200)], [cash_value("0")]  # 100,000 all in SPY
-    broker = ibkr.IBKR()
     target = dataclasses.replace(TARGET, weights=pd.Series({"IEF": 1.0}))
-    runs = [
-        ibkr.run(broker, "paper", target, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
-        for _ in range(2)
-    ]
+    runs = []
+    for _ in range(2):  # each `strats trade` connects anew
+        broker = ibkr.IBKR()
+        runs.append(
+            ibkr.run(broker, "paper", target, INSTRUMENTS, CLOSE_FRAME, lambda: MONDAY_3PM, False)
+        )
+        broker.disconnect()
     assert runs == [[Order("SPY", -200), Order("IEF", 980)], []]
-    assert broker.pending(REF) == {"SPY": -200, "IEF": 980}
+    assert broker.pending(REF, INSTRUMENTS) == {"SPY": -200, "IEF": 980}
     sent = [(t.contract.symbol, t.contract.currency, vars(t.order)) for t in tws.trades]
     moc = {"orderType": "MOC", "tif": "DAY", "orderRef": REF, "account": "DU1"}
     assert sent == [
