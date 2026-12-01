@@ -8,24 +8,24 @@
 
 These notes correct the report below, where the two disagree.
 
-**Sources.** CrossRef confirmed all 12 SSRN papers in the shortlist: each ID matches the stated title, authors and date. The arXiv IBS paper (#14) was not confirmed.
+**Sources.** CrossRef confirmed all 12 SSRN papers in the shortlist: each ID matches the stated title, authors and date. arXiv confirms the IBS paper (#14, 2306.12434, Pandey & Joshi, 2023-06-14).
 
 **Corrections:**
-- **Shorts and leverage.** The report calls them "supported" because `backtest.py` accepts them. The live executor does not: `plan.target()` refuses any blend that is short or sums above 1. That rules out ETF pairs (#6), betting-against-beta (#12) and levered risk parity (#11) without new executor work. Unlevered inverse-vol (#11) is fine.
-- **Calendar strategies.** End-of-month Treasuries (#3), turn-of-the-month (#4) and Halloween (#13) must emit their target one trading day early, which needs upcoming NYSE holidays. That means a trading-calendar dependency or a checked-in holiday list.
+- **Shorts and leverage.** The report calls them "supported" because `backtest.py` accepts them. The live executor does not: `plan.target()` refuses any blend that is short or sums above 1. That rules out the long/short strategies, ETF pairs (#6) and betting-against-beta (#12), without new executor work. The cap is on the blended portfolio, not each sleeve, so levered risk parity (#11) can run at a reduced share, as `zarattini-industry-trend` (up to 2x) does at 0.2 in `portfolios/paper.toml`.
+- **Calendar strategies.** End-of-month Treasuries (#3), turn-of-the-month (#4) and Halloween (#13) must emit their target one trading day early, which needs upcoming NYSE holidays. That means a trading-calendar dependency or a checked-in holiday list. Gate 1 runs `weights()` at lag 0 and gate 2 at the spec's `signal_lag` (`strats/gates.py`), so check the row dates of a 3- or 4-day window under both.
 - **IBS (#14): rejected.** It needs daily highs and lows, which `data.py` does not load, and a one-day mean reversion that fills a day late will not survive `signal_lag = 1`.
 - **Unconfirmed numbers.** Several claims come from Quantpedia or memory, not the papers' own tables, including the VAA (#2) and AAA (#5) figures. Check each against the PDF before freezing gate 1 `claims`.
-- **Shared symbols.** VAA and GEM share SPY, EFA and IEF with `faber-gtaa`, and Faber sector rotation (#7) shares sector ETFs with `zarattini-industry-trend`. Sleeves that share a symbol are never held idle (PR #14), so in the same portfolio they would rebalance together every day.
+- **Shared symbols.** `faber-gtaa` holds SPY, EFA, IEF, VNQ and DBC. VAA (#2) shares SPY, EFA and IEF with it; GEM (#1) shares SPY, and EFA if used in place of VEU; end-of-month Treasuries (#3) shares IEF unless it trades TLT only. Faber sector rotation (#7) shares its sector ETFs with `zarattini-industry-trend`. Two things follow in one portfolio: `strats report` (gate 3) refuses when two sleeves at gate 2 or above trade the same symbol, because a fill can then have no owner; and shared sleeves are never held idle (PR #14), so they rebalance whenever any sleeve trades, which is daily while zarattini is in the portfolio.
 - **Costs.** IBKR minimum commissions make small orders cost far more than a flat bps figure. Check any daily strategy's order sizes against gate 3 before adding it.
 
 **Recommended order:**
 1. **VAA-G4** (#2): monthly breadth crash switch, about 9 years since publication.
 2. **GEM** (#1): dual momentum across US stocks, international stocks and bonds.
-3. **End-of-month Treasuries** (#3): unrelated to every existing sleeve, once the holiday calendar is solved.
+3. **End-of-month Treasuries** (#3): unrelated to every existing sleeve if it trades TLT rather than IEF, once the holiday calendar is solved.
 
-**Lead from X.** Zarattini, Aziz & Mele, "The Volatility Edge: A Dual Approach for VIX ETNs Trading" (SSRN 5316487, June 2025, confirmed through CrossRef). It could turn `own-svix-capped` into a replication of a published paper rather than our own variant, but it has only about 1.4 years since publication. The other momentum papers the X searches found are from 2026, too new to test after publication.
+**Lead from X.** Zarattini, Aziz & Mele, "The Volatility Edge: A Dual Approach for VIX ETNs Trading" (SSRN 5316487, June 2025, confirmed through CrossRef). `own-svix-capped` already cites this paper and departs from it on purpose: it holds capped long SVIX in contango and cash otherwise, with no long-VXX leg, eVRP filter or VIX/100 sizing, since the executor refuses shorts. A full replication would need short volatility, and the paper has only about 1.4 years since publication. The other momentum papers the X searches found are from 2026, too new to test after publication.
 
-**X access.** The report's own X attempt (Sources §1) failed on a missing Playwright browser. The browser was installed later and the eight searches above ran then.
+**X access.** The report's own X attempt (Sources §1) failed on a missing Playwright browser. The browser was installed later and eight X searches ran then.
 
 ---
 
@@ -119,11 +119,11 @@ Candidates are ranked by: (1) hypothesis orthogonality to the 5 existing sleeves
 - **Publication date:** 2006 (SSRN working paper) / March 2008 (*FAJ*)
 - **Universe:** `SPY` (listed 1993-01-29)
 - **Rebalance frequency:** Daily / calendar-window (`D` — ~24 trades/year)
-- **Signal rules:** Buy 100% `SPY` at the close of trading day `-1` (the day before the last trading day of the month, capturing the last trading day) and hold through the close of the 3rd trading day of the new month (`(-1, +3)` 4-day window; Quantpedia also notes `(-4, +3)` variants). Sit in cash for the remaining ~17 trading days of the month.
+- **Signal rules:** Buy 100% `SPY` at the close of trading day `-2` (day `-1` is the last trading day of the month, so the window captures it) and hold through the close of the 3rd trading day of the new month (`(-1, +3)` 4-day window; Quantpedia also notes `(-4, +3)` variants). Sit in cash for the remaining ~17 trading days of the month.
 - **Reported claims:**
   - McConnell & Xu (CRSP daily, 1926–2005, Table 3 Panel A1 `(-1, +3)`): mean daily return **0.15%** (~7.2%/yr arithmetic without cash; Quantpedia derives estimated vol **6.9%**, Sharpe **1.04** from paper's t-stat; Max DD **not stated** in original paper).
   - Quantpedia SPY ETF backtest (period on page: unverified exact dates): CAGR **~6.34%**, Sharpe **~0.3**, Max DD **~-21%**, win rate ~63%.
-- **Data needs:** Free Yahoo daily adjusted closes (`SPY`) plus NYSE trading calendar for identifying day `-1` of the month.
+- **Data needs:** Free Yahoo daily adjusted closes (`SPY`) plus NYSE trading calendar for identifying day `-2` of the month.
 - **Why it fits:** Classic calendar/liquidity-cycle anomaly completely independent of trend or momentum; single ultra-liquid ETF (`SPY`, ~1 bp cost); **immune to `signal_lag=1`** because calendar dates are known ahead of time; 18–20 years of post-publication OOS!
 - **Risks:** Only ~20% time-in-market means cash drag in `backtest.py` (0% cash) and modest absolute CAGR; well-known since Lakonishok & Smidt (1988), so partial post-publication attenuation / crowding risk; requires exact NYSE holiday calendar to avoid look-ahead on `T-1`.
 - **Effort:** **S** (single file, ~35 lines).
@@ -143,7 +143,7 @@ Candidates are ranked by: (1) hypothesis orthogonality to the 5 existing sleeves
 - **Data needs:** Free Yahoo daily adjusted closes only (`RWX` lists Dec 2006, so pure-ETF `claims_window` starts 2007).
 - **Why it fits:** Introduces a genuinely new portfolio-construction hypothesis to the repo — **short-horizon covariance / minimum-variance optimization** layered on top of cross-sectional momentum (none of the 5 existing sleeves estimates cross-asset correlations). Monthly rebalance handles `signal_lag=1` gracefully. ~14 years of post-publication OOS!
 - **Risks:** Always 100% invested in top 5 assets with no absolute cash filter (vulnerable if bonds + equities fall together as in 2022, though `DBC`/`GLD` help); covariance matrix estimation noise over 60 days can concentrate weights in a single low-vol bond ETF (`IEF`); `RWX` has lower liquidity than core US ETFs.
-- **Effort:** **M** (needs convex QP / `scipy.optimize.minimize` for long-only min-var weights; single strategy file, ~65 lines, zero `data.py` changes).
+- **Effort:** **M** (needs a long-only min-var solver: a small NumPy routine, or `scipy`, which is not yet in `pyproject.toml`; single strategy file, ~65 lines, zero `data.py` changes).
 
 ---
 
@@ -207,7 +207,7 @@ Candidates are ranked by: (1) hypothesis orthogonality to the 5 existing sleeves
   - Sample Oct 1928–Oct 2015 (Table 8, synthetic daily leveraged S&P 500 + T-bills): 3x 200-day LRS CAGR **26.8%**, Sharpe **0.47**, Max DD **-92.2%** (vs 3x B&H: 15.3% CAGR, 0.21 Sharpe, -99.9% Max DD; 1x B&H: 9.1% CAGR, 0.30 Sharpe, -86.2% Max DD).
   - Exact 2x 200-day LRS Table 8 cells: **unverified** (~19%–21% CAGR; confirm from PDF).
 - **Data needs:** Free Yahoo daily adjusted closes only (`SPY` + `SSO` or `UPRO`).
-- **Why it fits:** Tests a distinct hypothesis from `distaso-vol-target-spy` (which continuously scales unlevered SPY to 10% vol) and `faber-gtaa` (monthly 5-asset SMA): whether a binary daily trend filter neutralizes daily-reset leverage decay in `SSO`/`UPRO`. Over 10.5 years of post-publication OOS!
+- **Why it fits:** Tests a distinct hypothesis from `distaso-vol-target-spy` (which continuously scales SPY to 10% vol, levered up to 2x) and `faber-gtaa` (monthly 5-asset SMA): whether a binary daily trend filter neutralizes daily-reset leverage decay in `SSO`/`UPRO`. Over 10.5 years of post-publication OOS!
 - **Risks:** **Extreme tail drawdown** (even filtered 3x had -92% in 1929–32 and deep drawdowns in fast crashes like 2020 when `signal_lag=1` delays exit by a day); real ETFs (`SSO`/`UPRO`) embed ~0.95% expense ratio + SOFR swap financing costs absent from synthetic 1928–2015 backtests (large CAGR drag when rates are 4–5%); whipsaw around the 200d SMA.
 - **Effort:** **S** (single file, ~25 lines).
 
@@ -308,7 +308,7 @@ Candidates are ranked by: (1) hypothesis orthogonality to the 5 existing sleeves
 - **Lucca & Moench (2015) — *The Pre-FOMC Announcement Drift* (SSRN 1923197):** Intraday timing around 2:00 PM ET FOMC announcements plus external FOMC calendar dependency.
 - **Moreira & Muir (2017) — *Volatility-Managed Portfolios* (SSRN 2659431):** Duplicates the core vol-targeting hypothesis already implemented in `distaso-vol-target-spy`, and factor variants rely on academic CRSP long/short portfolios rather than tradable ETFs.
 - **Ehsani & Linnainmaa (2022, SSRN 3014521) & Arnott et al. (2023, SSRN 3116974) — *Factor Momentum*:** Constructed on 20–50+ academic long/short equity factor portfolios (CRSP/Compustat); long-only US factor ETFs (`MTUM, VLUE, QUAL, SIZE, USMV`) only begin in 2013–2015, preventing Gate 1 replication.
-- **Keller & Keuning — *Protective Asset Allocation* (PAA, SSRN 2759734, 2016), *Bold Asset Allocation* (BAA, SSRN 4166845, 2022), *Elastic Asset Allocation* (EAA, SSRN 2543979, 2014), & Keller/Butler/Kipnis *Classical Asset Allocation* (CAA, SSRN 2606884, 2015):** Technically compatible, but omitted from shortlist to avoid crowding the list with redundant Keller & Keuning variants already represented by VAA-G4 (#2) and HAA (#8).
+- **Keller et al. — *Protective Asset Allocation* (PAA, SSRN 2759734, 2016), *Bold Asset Allocation* (BAA, SSRN 4166845, 2022, Keller alone), *Elastic Asset Allocation* (EAA, SSRN 2543979, 2014, Keller & Butler), & Keller/Butler/Kipnis *Classical Asset Allocation* (CAA, SSRN 2606884, 2015):** Technically compatible, but omitted from shortlist to avoid crowding the list with redundant Keller & Keuning variants already represented by VAA-G4 (#2) and HAA (#8).
 - **Wesley Gray / Alpha Architect (2015) — *Robust Asset Allocation (RAA)*:** Book/blog composite (`DIY Financial Advisor`) that overlaps `faber-gtaa`'s 10–12m trend rule while relying on proprietary/post-2015 factor ETFs (`QVAL`/`QMOM`) for its equity sleeve.
 - **Xiong (2026) — *Continuous Timing Signals for Growth-Defensive Style Allocation* (`arXiv:2605.20636`):** Published May 2026 (~6 months before 2026-11-30), giving essentially zero post-publication OOS window for Gate 2, and uses external macro signals.
 - **Larry Connors — *RSI(2) Mean Reversion on SPY* (2008 book):** Commercial book without a verifiable open academic paper URL, and acutely vulnerable to `signal_lag=1` (delaying a 2-day oversold entry by one full close).
@@ -319,10 +319,8 @@ Candidates are ranked by: (1) hypothesis orthogonality to the 5 existing sleeves
 
 ## Sources Consulted
 
-### 1. X / Twitter (`xui-reader`)
-- Ran `xui auth status --json` from `/Users/admin/Documents/Work/xui-reader` as instructed.
-- **Result:** Failed closed (`"authenticated": false`, `"status_code": "unconfirmed"`) with Playwright error: `Executable doesn't exist at /Users/admin/Library/Caches/ms-playwright/chromium_headless_shell-1208/chrome-headless-shell-mac-arm64/chrome-headless-shell`.
-- Per safety and fallback instructions, stopped using X immediately without inspecting session files or installing browsers, and conducted the review via web search, direct public fetches, and scholarly metadata APIs.
+### 1. X / Twitter
+- The report's automated X search failed on a missing Playwright browser, so this review used web search, public fetches and scholarly metadata APIs. The X searches ran later (see Review notes).
 
 ### 2. Primary Repositories, Portals & Scholarly APIs Consulted
 - **CrossRef API (`api.crossref.org`) & OpenAlex API (`api.openalex.org`):** Used to verify exact DOIs, titles, authors, and publication dates for all SSRN and journal papers (`SSRN 2042750`, `3002624`, `2759734`, `4166845`, `4346906`, `2543979`, `2606884`, `2328254`, `1585517`, `2417974`, `2741701`, `3440417`, `917884`, `2154873`, `1271972`, `1958546`, `2049939`, `3014521`, `3116974`, `3257064`, `2089463`, `2659431`, `1923197`; *FAJ* `10.2469/faj.v68.n1.1` & `10.2469/faj.v64.n2.11`; *AER* `10.1257/000282802762024683`). Note: Direct HTTP checks to `papers.ssrn.com` return HTTP 403 (bot protection), so DOI resolution via CrossRef/OpenAlex was used to confirm existence and metadata (and caught two wrong candidate SSRN IDs before inclusion).
